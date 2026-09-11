@@ -5,6 +5,8 @@ A Claude Code statusLine add-on that reports, for the **most recent user prompt*
 ```
 ~/cc-projects/new-pj ⬡ ▰▱▱▱▱▱▱▱▱▱ 7% ◆ Opus 5 ψ low 5h ▰▱▱▱▱▱▱▱▱▱ 6% ↺4h08m
 ⏵⏵ model-call  🔧 Bash×3 Read×2 │ 🎯 zsh-rule │ 🔌 claude_ai_Notion×2 │ 🤖 Explore │ 🪝 PreToolUse×3
+⏳ zsh-rule ▸ Bash  檢查專案 git 狀態  ·  12s
+✔ Read  model-call.sh  ·  1s
 ```
 
 新增的是**第二列**，你原本的 statusLine 完全不動 —— 安裝時會把它接在上面一行。
@@ -25,11 +27,63 @@ agent 還沒走到 Stop 時，行尾會出現 loading 動畫（frame 序列取�
 [molovo/revolver](https://github.com/molovo/revolver) 的 `simpleDots`）；
 這一輪沒有任何工具紀錄時，動畫會顯示在 `⏵⏵ model-call` 後面原本 `-` 的位置。
 
+## 當前狀態與上一個工具（第三、四列）
+
+用途是**在等待時判斷 agent 有沒有跑歪，決定要不要按 esc 中斷**。
+
+```
+⏳ zsh-rule ▸ Bash  檢查專案 git 狀態  ·  12s    ← 當前
+✔ Read  model-call.sh  ·  1s                    ← 上一個
+   歸屬(暗)   工具  主參數(亮)          耗時(暗)
+```
+
+三層亮度是刻意的：掃一眼先吃到最亮的「在動什麼」，需要細看時才往左右取「誰觸發的」和「跑多久了」。沒有內容的行整行不印，所以列數會在一到三列之間伸縮。
+
+**當前這一行在沒有工具在跑、但這一輪還沒結束時，會顯示「思考中 · 耗時」。** 這不是湊數：實測 399 次呼叫，工具執行的中位數只有 2 秒（超過 5 秒的佔 21%），而工具與工具之間的模型思考中位數是 4 秒（超過 5 秒的佔 36%）。**使用者感受到的等待大部分是思考而不是工具**，少了這個分支，這一行會在你真正在等的那段時間反而是空的。
+
+**上一個這一行帶成敗**：`✔` 成功（霧綠）、`✘` 失敗（磚紅，來自 `is_error`），耗時是最終值。agent 收工後它仍留著，等於一格捲動式的紀錄。
+
+| 欄位 | 來源 |
+|---|---|
+| 歸屬 | `attributionSkill`（帶 plugin 前綴時只取冒號後那段）；沒有 skill 觸發就整段省略 |
+| 工具 | 工具名；MCP 顯示 server 段 |
+| 主參數 | `Bash`/`Agent` 取 `description`；`Read`/`Edit`/`Write` 取檔名、`Grep`/`Glob` 取 pattern、`WebSearch` 取 query、`WebFetch` 取 host、`Skill` 取 skill 名、MCP 取 tool 段 |
+| 耗時 | `tool_use` 那行的 timestamp 到現在 |
+
+判定方式是「有 `tool_use`、但還沒有對應的 `tool_result`」。平行呼叫時顯示最早開始的那一個 —— 你在等的是最慢的，而它通常就是最早開始的那個。
+
+MCP 這裡刻意把主次對調（工具欄顯示 server、主參數顯示 tool 段）：卡住時你要知道的是 `notion-search` 還是 `notion-fetch`，不是 server 是誰。
+
+`SHOW_INFLIGHT=0` 關掉當前那行、`SHOW_LAST=0` 關掉歷史那幾行，`INFLIGHT_MAXLEN` 調主參數的截斷長度。
+
+### 展開與收合
+
+歷史區的筆數跟著 agent 的忙閒走：
+
+| 狀態 | 歷史筆數 |
+|---|---|
+| 這一輪還在跑 | `HISTORY_LINES` 筆（預設 5）——你正在等，需要看脈絡 |
+| 收工後 | 1 筆 —— 沒事了，不該一直佔版面 |
+
+想手動覆寫就跑切換腳本，在 CC 裡用 `!` 前綴：
+
+```
+!~/.claude/statusline-model-call/fold.sh            切換
+!~/.claude/statusline-model-call/fold.sh expand     強制展開
+!~/.claude/statusline-model-call/fold.sh auto       回到自動
+```
+
+覆寫**只在當下這一輪有效**——判斷方式是比對 `fold` 檔的 mtime 與本輪 user prompt 的時間，舊的自動失效。所以不必記得清掉，也不會發生「上次展開忘了收、之後每輪都很高」的情況。
+
+**熱鍵綁不上去。** CC 的 keybindings 只能綁它內建的 `app:*` / `chat:*` 動作，沒有任何一個能執行 shell 指令；Ghostty 的 85 個 keybind action 裡也沒有 exec / spawn / coprocess。唯一的近似做法是在終端層把某個鍵綁成 `text:` 送出上面那行 `!` 指令，代價是每次都會在對話裡留下一個 bash 區塊。
+
 ## 已知限制
 
 - **CLAUDE.md 規則的遵循與否無法偵測。** transcript 沒有任何對應訊號，這是資料面的限制，不是實作沒做。
 - **plugin 只能半偵測。** 只有當 skill 名稱帶 plugin 前綴（如 `custom-skills:zsh-rule`）時才看得出來。
 - 動畫換格由 `refreshInterval` 驅動，CC 的下限是 1 秒，所以比 revolver 原生的 0.4 秒慢一些。
+- **在途工具列的「意圖」不是統一欄位。** 只有 `Bash` 和 `Agent` 的 schema 有 `description`，其餘工具沒有地方可以填意圖，只能退而取各自的識別欄位。曾評估改用「呼叫前那段 assistant 文字」，但實測 CC 把每個 `tool_use` 寫成獨立一行，往前找到 `text` 的機率只有 29%（其餘是 `thinking` 或連續呼叫），覆蓋率不足，已放棄。
+- **`description` 的語言跟著 session 的語言指示走。** 想固定繁體中文，在 `CLAUDE.md` 加一條規則即可。
 
 ## 安裝
 

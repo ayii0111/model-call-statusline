@@ -5,8 +5,13 @@
 #   🔧 內建工具 / 🎯 skill + slash command / 🔌 MCP / 🤖 subagent / 🪝 hook
 # agent 尚未走到 Stop 時，行尾（或無資料時的原位）顯示 loading 動畫。
 #
+# 有工具正在跑、結果還沒回來時，再多輸出一行「在途工具」：
+#   ⏳ <歸屬 skill> ▸ <工具>  <主參數>  ·  <耗時>
+# 用來判斷 agent 是不是跑歪了、要不要按 esc 中斷。
+#
 # stdin : Claude Code 的 statusLine JSON
 # stdout: 一行 "⏵⏵ model-call  ..."（無資料時為 "⏵⏵ model-call  -"）
+#         有在途工具時再加一行 "⏳ ..."
 
 # ============================================================
 # 使用者設定檔（可選）
@@ -20,9 +25,57 @@ USER_CONFIG="$CLAUDE_DIR/statusline-model-call/config.sh"
 # 配色（"R;G;B" truecolor）
 # ============================================================
 C_PREFIX="204;113;120"   # #CC7178 玫瑰 — 前綴 ⏵⏵ model-call
-C_SPIN="189;237;224"     # #BDEDE0 薄荷 — loading 動畫
-C_DIM="124;135;156"      # 暗灰       — ×次數
-C_SEP="76;86;106"        # 更暗       — 分隔線 │
+C_SPIN="189;237;224"     # #BDEDE0 薄荷 — loading 動畫 / ⏳
+C_DIM="124;135;156"      # 暗灰       — ×次數、歸屬、耗時
+C_SEP="76;86;106"        # 更暗       — 分隔線 │ ▸ ·
+C_TOOL="155;166;190"     # 中灰藍     — 在途工具名（類別層）
+C_MAIN="220;223;228"     # 近白       — 在途主參數（最亮的一層）
+C_OK="140;173;145"       # 霧綠       — 上一個工具成功 ✔
+C_ERR="203;115;115"      # 磚紅       — 上一個工具失敗 ✘
+
+# ============================================================
+# 第二行（當前狀態）與第三行（上一個工具）
+#
+#   ⏵⏵ model-call  🔧 Bash×3 Read×2 │ 🎯 zsh-rule   ← 第一行：本輪累計
+#   ⏳ zsh-rule ▸ Bash  檢查專案 git 狀態  ·  12s     ← 第二行：當前
+#   ✔ Read  model-call.sh  ·  1s                     ← 第三行：上一個
+#      ^^^^^^^^  ^^^^  ^^^^^^^^^^^^^^^^     ^^^
+#      歸屬(暗)  工具   主參數(亮)          耗時(暗)
+#
+# 三層亮度是刻意的：掃一眼先看到最亮的「在動什麼」，
+# 需要細看時才往左右取「誰觸發的」與「跑多久了」。
+#
+# 第二行沒有工具在跑、但這一輪還沒結束時，會顯示「思考中 · 耗時」。
+# 這不是湊數 —— 實測工具執行的中位數只有 2 秒，而工具與工具之間的
+# 模型思考中位數是 4 秒、超過五秒的佔 36%。使用者感受到的等待
+# 大部分是後者，只顯示工具的話這一行會一閃就消失、填不滿空窗。
+#
+# 第三行是「上一個已完成的工具」，帶最終耗時與成敗（is_error）。
+# 它在 agent 收工後仍會留著，等於一格捲動式的紀錄。
+#
+# 歸屬取自 tool_use 那行的 attributionSkill（沒有 skill 觸發時整段省略）。
+# 主參數的來源依工具而異，見 jq 裡的 mainparam。
+# ============================================================
+SHOW_INFLIGHT=1      # 0 = 不輸出「當前狀態」那行
+SHOW_LAST=1          # 0 = 不輸出歷史那幾行
+INFLIGHT_MAXLEN=20   # 主參數超過幾個字就截斷（CJK 佔兩欄，別調太大）
+
+# ============================================================
+# 展開 / 收合
+#
+# 展開 = 顯示最近 HISTORY_LINES 筆已完成的工具（新的在上）
+# 收合 = 只顯示最近 1 筆
+#
+# 預設跟著 agent 的忙閒走：這一輪還在跑就展開（你正在等，需要看脈絡），
+# 收工就收合（已經沒事了，不該一直佔著版面）。
+#
+# 想手動覆寫時，把 "expanded" 或 "collapsed" 寫進 FOLD_FILE。
+# 這個覆寫只在「當下這一輪」有效 —— 判斷方式是比對檔案的 mtime 與
+# 本輪 user prompt 的時間，舊的自動失效。不必清檔案，下一輪自己回到
+# 預設行為，也就不會發生「上次展開忘了收、之後每輪都很高」的狀況。
+# ============================================================
+HISTORY_LINES=5      # 展開時顯示幾筆歷史
+FOLD_FILE="$CLAUDE_DIR/statusline-model-call/fold"
 
 # 色盤：不綁定特定類別，而是「依實際出現的區段順序」由前往後取用。
 # 例如只有 🔧 和 🪝 有內容時，🔧 取第 1 色、🪝 取第 2 色。
@@ -94,7 +147,18 @@ if [ "$FAKE_DEMO" != "1" ] && { [ -z "$TRANSCRIPT" ] || [ ! -f "$TRANSCRIPT" ]; 
 fi
 
 if [ "$FAKE_DEMO" = "1" ]; then
-  JQ_INPUT=(); JQ_STDIN="$FAKE_TRANSCRIPT"
+  # 補兩筆呼叫，好讓第二、三行也一起顯示出來校色：
+  #   一筆已完成（有 tool_result）→ 第三行
+  #   一筆還在跑（沒有 tool_result）→ 第二行
+  # 時間戳往前推，耗時才不會都是 0s。
+  T_DONE_A=$(jq -rn '(now - 30) | todate')   # 已完成的開始
+  T_DONE_B=$(jq -rn '(now - 27) | todate')   # 已完成的結束
+  T_RUN=$(jq -rn '(now - 12) | todate')      # 還在跑的開始
+  JQ_STDIN="$FAKE_TRANSCRIPT
+{\"type\":\"assistant\",\"timestamp\":\"$T_DONE_A\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_demo_done\",\"name\":\"Read\",\"input\":{\"file_path\":\"/x/y/model-call.sh\"}}]}}
+{\"type\":\"user\",\"timestamp\":\"$T_DONE_B\",\"toolUseResult\":{},\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_demo_done\",\"is_error\":false}]}}
+{\"type\":\"assistant\",\"attributionSkill\":\"custom-skills:zsh-rule\",\"timestamp\":\"$T_RUN\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_demo\",\"name\":\"Bash\",\"input\":{\"description\":\"檢查專案 git 狀態\"}}]}}"
+  JQ_INPUT=()
 else
   JQ_INPUT=("$TRANSCRIPT"); JQ_STDIN=""
 fi
@@ -110,13 +174,32 @@ EX_MCP_JSON=$(to_json_array "${EXCLUDE_MCP[@]}")
 EX_AGENT_JSON=$(to_json_array "${EXCLUDE_AGENT[@]}")
 SPINNER_FRAME="${SPINNER_FRAMES[$(( $(date +%s) % ${#SPINNER_FRAMES[@]} ))]}"
 
+# 手動覆寫的狀態與其 mtime（epoch 秒）。檔案不存在就是空字串 + 0，
+# jq 那邊會因為 mtime 追不上本輪 prompt 的時間而忽略它。
+FOLD_STATE=""; FOLD_MTIME=0
+if [ -f "$FOLD_FILE" ]; then
+  FOLD_STATE=$(head -n1 "$FOLD_FILE" 2>/dev/null | tr -d '[:space:]')
+  # BSD(stat -f) 與 GNU(stat -c) 的旗標不同，兩個都試。
+  FOLD_MTIME=$(stat -f %m "$FOLD_FILE" 2>/dev/null || stat -c %Y "$FOLD_FILE" 2>/dev/null || echo 0)
+fi
+
 render() {
 jq -rs \
   --arg     c_prefix "$C_PREFIX" \
   --arg     c_dim    "$C_DIM" \
   --arg     c_sep    "$C_SEP" \
   --arg     c_spin   "$C_SPIN" \
+  --arg     c_tool   "$C_TOOL" \
+  --arg     c_main   "$C_MAIN" \
+  --arg     c_ok     "$C_OK" \
+  --arg     c_err    "$C_ERR" \
   --arg     spinner  "$SPINNER_FRAME" \
+  --argjson show_inflight "$SHOW_INFLIGHT" \
+  --argjson show_last     "$SHOW_LAST" \
+  --argjson maxlen  "$INFLIGHT_MAXLEN" \
+  --argjson hist_n  "$HISTORY_LINES" \
+  --arg     fold_state  "$FOLD_STATE" \
+  --argjson fold_mtime  "$FOLD_MTIME" \
   --argjson palette   "$PALETTE_JSON" \
   --argjson ex_hook   "$EX_HOOK_JSON" \
   --argjson ex_tool   "$EX_TOOL_JSON" \
@@ -146,6 +229,10 @@ jq -rs \
        ))
      | last | .key // 0) as $start
 
+  # 本輪 prompt 的時間。手動覆寫的 fold 檔若比它舊，代表那是上一輪按的，
+  # 已經過期，直接忽略 —— 覆寫因此自動只在當下這一輪有效。
+  | (.[$start].timestamp // "") as $promptts
+
   # ---- 判斷這一輪是否仍在進行（尚未走到 Stop）----
   # 最後一筆對話訊息若是 user（剛送出 prompt，或工具結果剛回填），
   # 或是帶 tool_use 的 assistant（工具正在跑），都代表 agent 還沒收工。
@@ -157,6 +244,48 @@ jq -rs \
 
   # ---- 取該 prompt 之後的所有事件 ----
   | .[$start:]
+
+  # ---- 找出「在途」的那一次工具呼叫 ----
+  # CC 把每個 tool_use 寫成獨立一行（實測 344/344 都是單一 block），
+  # tool_use 在工具「開始執行前」就落地，結果回來時才補一筆帶
+  # tool_result 的 user 行。因此「有 tool_use、但沒有對應 tool_result」
+  # 就等於這個呼叫還在跑。
+  #
+  # 平行呼叫時取最早開始的那一個 —— 你在等的是最慢的那個，
+  # 而最早開始的通常就是它。
+  | . as $ev
+  | ([ $ev[]
+       | select(.type=="assistant")
+       | . as $line
+       | (.message.content // [])[]
+       | select(.type=="tool_use")
+       | { id:   .id,
+           name: .name,
+           input: (.input // {}),
+           ts:   ($line.timestamp // ""),
+           attr: ($line.attributionSkill // "") } ]) as $calls
+  # 結果表：id → { 完成時間, 是否失敗 }。
+  # 除了判斷「跑完了沒」，第三行還要用它算最終耗時與標示成敗。
+  | (reduce ( $ev[]
+              | select(.type=="user")
+              | . as $line
+              | (.message.content // [])
+              | if type=="array" then .[] else empty end
+              | select(.type=="tool_result")
+              | { id: .tool_use_id,
+                  err: (.is_error == true),
+                  t:   ($line.timestamp // "") }
+            ) as $r ({}; .[$r.id] = $r)) as $results
+
+  # 在途 = 有 tool_use、結果表裡查不到。取最早開始的那一個：
+  # 平行呼叫時你在等的是最慢的，而它通常就是最早開始的。
+  | ($calls | map(select(.id != null and $results[.id] == null)) | first) as $cur
+
+  # 歷史 = 結果表裡查得到的那些，新的排前面。agent 收工後仍留著。
+  | ($calls | map(select(.id != null and $results[.id] != null)) | reverse) as $hist
+
+  # 這一輪最後一筆事件的時間，用來算「思考中」已經多久。
+  | ([ $ev[] | .timestamp // empty ] | last // "") as $lastts
 
   # ---- 分類蒐集 ----
   | {
@@ -218,6 +347,47 @@ jq -rs \
   | def paint($c): "[38;2;\($c)m" + . + "[0m";
     def dim: paint($c_dim);
 
+  # ---- 在途工具列用的小工具 ----
+  # 類別層標籤：MCP 顯示 server 段，其餘就是工具名本身。
+    def toollabel: if startswith("mcp__") then (split("__")[1] // .) else . end;
+
+  # 主參數：依序取第一個有值的來源。
+  #   1. input.description —— 只有 Bash / Agent 有，但這兩個 100% 帶著它，
+  #      且已經是為人類寫的一句話，品質最好，所以排最前面。
+  #   2. 各工具自己的識別欄位。
+  #   3. 都沒有就空字串，只顯示工具名。
+  # MCP 這裡刻意主次對調：類別層顯示 server，主參數顯示 tool 段 ——
+  # 卡住時你要知道的是 notion-search 還是 notion-fetch，不是 server 是誰。
+    def mainparam: . as $c | ($c.input) as $i | ($c.name) as $n
+      | ($i.description
+         // (if   ($n | startswith("mcp__"))      then ($n | split("__")[2] // "")
+             elif ($n=="Read" or $n=="Edit" or $n=="Write" or $n=="NotebookEdit")
+                                                  then (($i.file_path // $i.notebook_path // "") | split("/") | last // "")
+             elif ($n=="Grep" or $n=="Glob")      then ($i.pattern // "")
+             elif ($n=="WebSearch" or $n=="ToolSearch") then ($i.query // "")
+             elif  $n=="WebFetch"                 then ((($i.url // "") | capture("^https?://(?<h>[^/]+)") | .h) // "")
+             elif  $n=="Skill"                    then ($i.skill // "")
+             elif ($n=="Task" or $n=="Agent")     then ($i.subagent_type // "")
+             else "" end)
+         // "");
+
+    def trunc($n): if (length > $n) then (.[0:$n] + "…") else . end;
+
+  # 耗時：timestamp 是 ISO 毫秒精度，fromdateiso8601 不吃小數，先削掉。
+    def epoch: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
+    def fmt: floor as $s
+      | if   $s < 0  then "0s"
+        elif $s < 60 then "\($s)s"
+        else "\(($s / 60) | floor)m\($s % 60)s" end;
+
+  # 從某個 timestamp 到現在。缺值（例如 FAKE_DEMO 的假資料）回空字串，整段省略。
+    def elapsed: if (. == null or . == "") then "" else (now - epoch) | fmt end;
+
+  # 兩個 timestamp 之間，用於第三行的最終耗時。
+    def between($a; $b):
+      if ($a == null or $a == "" or $b == null or $b == "") then ""
+      else (($b | epoch) - ($a | epoch)) | fmt end;
+
   # ---- 聚合成 "名稱×次數"（次數為 1 時省略）----
     def tally($c): group_by(.)
       | map((.[0] | paint($c)) + (if length > 1 then ("×\(length)" | dim) else "" end))
@@ -247,6 +417,53 @@ jq -rs \
        else (if $running then $spin else ("-" | dim) end)
        end)
     | ("⏵⏵ model-call" | paint($c_prefix)) + "  " + .
+
+  # ---- 第二、三行 ----
+  # 沒有內容的行整行不輸出，所以 statusLine 會在一到三列之間伸縮。
+    | . as $line1
+
+  # 兩行共用的排版：<記號> <歸屬 ▸> <工具>  <主參數>  ·  <耗時>
+  # 記號與記號的顏色由呼叫端決定（⏳ / ✔ / ✘），其餘三層亮度固定。
+  # attributionSkill 帶 plugin 前綴時只取冒號後那段 —— 第一行的 🎯 已經有全名了。
+    | def row($mark; $markc; $call; $dur):
+        ($mark | paint($markc)) + " "
+        + (if (($call.attr // "") | length) > 0
+           then (($call.attr | split(":") | last) | dim) + (" ▸ " | paint($c_sep))
+           else "" end)
+        + ($call.name | toollabel | paint($c_tool))
+        + (($call | mainparam) as $m
+           | if ($m | length) > 0 then "  " + ($m | trunc($maxlen) | paint($c_main)) else "" end)
+        + (if ($dur | length) > 0 then ("  ·  " | paint($c_sep)) + ($dur | dim) else "" end);
+
+  # 第二行：有工具在跑就顯示它；沒有但這一輪還沒結束，就顯示「思考中」。
+  # 後者不是裝飾 —— 工具執行中位數 2 秒、思考中位數 4 秒，
+  # 少了這個分支，這一行在你真正在等的那段時間反而是空的。
+    (if   $show_inflight != 1 then ""
+       elif $cur != null        then row("⏳"; $c_spin; $cur; ($cur.ts | elapsed))
+       elif $running            then ("⏳" | paint($c_spin)) + " " + ("思考中" | dim)
+              + (($lastts | elapsed) as $t
+                 | if ($t | length) > 0 then ("  ·  " | paint($c_sep)) + ($t | dim) else "" end)
+       else "" end) as $line2
+
+  # 展開或收合。預設跟著忙閒走（在跑=展開、收工=收合），
+  # fold 檔只有在它比本輪 prompt 新的時候才蓋過預設。
+    | (($fold_mtime > 0 and $promptts != ""
+        and $fold_mtime > ($promptts | epoch)) as $override
+       | if   $override and $fold_state == "expanded"  then true
+         elif $override and $fold_state == "collapsed" then false
+         else $running end) as $expanded
+
+  # 歷史區：展開時 $hist_n 筆，收合時 1 筆。新的在上。
+    | (if $show_last != 1 then []
+       else ($hist[0 : (if $expanded then $hist_n else 1 end)]
+             | map(. as $h | ($results[$h.id]) as $r
+                   | row((if $r.err then "✘" else "✔" end);
+                         (if $r.err then $c_err else $c_ok end);
+                         $h;
+                         between($h.ts; $r.t))))
+       end) as $histrows
+
+    | ([$line1, $line2] + $histrows) | map(select(length > 0)) | join("\n")
 ' "${JQ_INPUT[@]}"
 }
 

@@ -14,12 +14,14 @@ NAME="statusline-model-call"
 RAW_BASE="https://raw.githubusercontent.com/ayii0111/statusline-model-call/main/statusline"
 RAW_URL="$RAW_BASE/model-call.sh"
 RAW_CONFIG_URL="$RAW_BASE/config.sh"
+RAW_FOLD_URL="$RAW_BASE/fold.sh"
 
 CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 SETTINGS="$CLAUDE_DIR/settings.json"
 TOOL_DIR="$CLAUDE_DIR/$NAME"
 TOOL_SH="$TOOL_DIR/model-call.sh"
 TOOL_CONFIG="$TOOL_DIR/config.sh"
+TOOL_FOLD="$TOOL_DIR/fold.sh"
 WRAPPER="$CLAUDE_DIR/statusline-wrapper.sh"
 
 BEGIN_MARK="# >>> $NAME >>>"
@@ -49,6 +51,17 @@ else
 fi
 chmod +x "$TOOL_SH"
 echo "· 已安裝腳本：$TOOL_SH"
+
+# ---- 1a. 展開／收合的切換腳本（每次都覆蓋，它不含使用者設定）----
+if [ -f "$SRC_DIR/fold.sh" ]; then
+  cp "$SRC_DIR/fold.sh" "$TOOL_FOLD"
+else
+  curl -fsSL "$RAW_FOLD_URL" -o "$TOOL_FOLD" 2>/dev/null || true
+fi
+if [ -f "$TOOL_FOLD" ]; then
+  chmod +x "$TOOL_FOLD"
+  echo "· 已安裝切換腳本：$TOOL_FOLD"
+fi
 
 # ---- 1b. 放置設定檔（已存在就絕不覆蓋，那是使用者自己的）----
 if [ -f "$TOOL_CONFIG" ]; then
