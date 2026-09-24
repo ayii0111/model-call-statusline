@@ -22,6 +22,7 @@ TOOL_DIR="$CLAUDE_DIR/$NAME"
 TOOL_SH="$TOOL_DIR/model-call.sh"
 TOOL_CONFIG="$TOOL_DIR/config.sh"
 TOOL_FOLD="$TOOL_DIR/fold.sh"
+TOOL_HOOK="$TOOL_DIR/model-call-expand-hook.sh"
 WRAPPER="$CLAUDE_DIR/statusline-wrapper.sh"
 
 BEGIN_MARK="# >>> $NAME >>>"
@@ -149,6 +150,35 @@ jq --arg cmd "$NEW_CMD" \
    '.statusLine = { type: "command", command: $cmd, refreshInterval: 1 }' \
    "$SETTINGS" > "$TMP"
 mv "$TMP" "$SETTINGS"
+
+# ---- 4. /model-call-expand：純本機的展開／收合指令 ----
+# 指令檔帶 disable-model-invocation: true，再用 UserPromptExpansion hook
+# 在展開階段做完事情並 block —— 整條路不會產生任何一次模型呼叫。
+# （先前用終端熱鍵送 ! 指令的作法，每按一次都會喚醒模型回一整輪。）
+if [ -f "$SRC_DIR/model-call-expand.md" ] || curl -fsSL "$RAW_BASE/model-call-expand.md" -o /dev/null 2>/dev/null; then
+  mkdir -p "$CLAUDE_DIR/commands"
+  if [ -f "$SRC_DIR/model-call-expand.md" ]; then
+    cp "$SRC_DIR/model-call-expand.md" "$CLAUDE_DIR/commands/model-call-expand.md"
+    cp "$SRC_DIR/model-call-expand-hook.sh" "$TOOL_HOOK"
+  else
+    curl -fsSL "$RAW_BASE/model-call-expand.md"      -o "$CLAUDE_DIR/commands/model-call-expand.md" || true
+    curl -fsSL "$RAW_BASE/model-call-expand-hook.sh" -o "$TOOL_HOOK" || true
+  fi
+  [ -f "$TOOL_HOOK" ] && chmod +x "$TOOL_HOOK"
+
+  # 註冊 hook。用 matcher 認指令名，且先濾掉自己既有的那筆再加回去，
+  # 重跑 install.sh 才不會越疊越多。
+  TMP=$(mktemp)
+  jq --arg hook "$TOOL_HOOK" '
+    .hooks //= {}
+    | .hooks.UserPromptExpansion //= []
+    | .hooks.UserPromptExpansion =
+        ((.hooks.UserPromptExpansion | map(select(.matcher != "model-call-expand")))
+         + [{ matcher: "model-call-expand",
+              hooks: [{ type: "command", command: $hook, timeout: 10 }] }])
+  ' "$SETTINGS" > "$TMP" && mv "$TMP" "$SETTINGS"
+  echo "· 已註冊 /model-call-expand（純本機，不呼叫模型）"
+fi
 
 echo "✓ 安裝完成（原 settings.json 已備份為 settings.json.bak-${NAME}）。"
 echo "  重啟 CC 或執行 /config 後即可看到。"

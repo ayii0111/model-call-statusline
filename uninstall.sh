@@ -59,8 +59,22 @@ if [ "$DROP_FIELD" = 1 ] && [ -f "$SETTINGS" ]; then
   echo "· 已移除 settings.json 的 statusLine 欄位。"
 fi
 
+# /model-call-expand 的指令檔與 hook 一併撤掉（hook 只認 matcher=="model-call-expand" 那一筆）
+rm -f "$CLAUDE_DIR/commands/model-call-expand.md"
+if [ -f "$SETTINGS" ]; then
+  TMP=$(mktemp)
+  jq '
+    if (.hooks.UserPromptExpansion? | type) == "array" then
+      .hooks.UserPromptExpansion |= map(select(.matcher != "model-call-expand"))
+      | if (.hooks.UserPromptExpansion | length) == 0
+        then del(.hooks.UserPromptExpansion) else . end
+    else . end
+  ' "$SETTINGS" > "$TMP" && mv "$TMP" "$SETTINGS"
+  echo "· 已移除 /model-call-expand 指令與其 hook。"
+fi
+
 # config.sh 是使用者自己的配色覆寫，保留不刪；目錄空了才移除。
-rm -f "$TOOL_SH"
+rm -f "$TOOL_SH" "$TOOL_DIR/fold.sh" "$TOOL_DIR/model-call-expand-hook.sh"
 if rmdir "$TOOL_DIR" 2>/dev/null; then
   echo "· 已移除 $TOOL_DIR"
 elif [ -d "$TOOL_DIR" ]; then
