@@ -76,10 +76,18 @@ FALLBACK_COLS=100
 # 預設跟著 agent 的忙閒走：這一輪還在跑就展開（你正在等，需要看脈絡），
 # 收工就收合（已經沒事了，不該一直佔著版面）。
 #
-# 想手動覆寫時，把 "expanded" 或 "collapsed" 寫進 FOLD_FILE。
-# 這個覆寫只在「當下這一輪」有效 —— 判斷方式是比對檔案的 mtime 與
-# 本輪 user prompt 的時間，舊的自動失效。不必清檔案，下一輪自己回到
-# 預設行為，也就不會發生「上次展開忘了收、之後每輪都很高」的狀況。
+# FOLD_FILE 可以覆寫上面的預設，內容分兩種：
+#
+#   temp:expanded / temp:collapsed  暫時 —— 只在「當下這一輪」有效
+#   expanded      / collapsed       持續 —— 一直有效，直到改回 auto
+#
+# 暫時的判斷方式是比對檔案 mtime 與本輪 user prompt 的時間，舊的自動失效。
+# 所以按一次暫時展開、接著再下一則指示時，會自己回到「在跑=展開、
+# 收工=收合」，不會發生「上次展開忘了收、之後每輪都很高」的狀況。
+#
+# 兩者分開是因為它們是不同的需求：暫時是「我現在想多看兩眼」，
+# 持續是「我就是要它一直這樣」。混在一起的話，想長期固定的人會發現
+# 設定莫名其妙被還原。
 # ============================================================
 HISTORY_LINES=5      # 展開時顯示幾筆歷史
 FOLD_FILE="$CLAUDE_DIR/statusline-model-call/fold"
@@ -504,12 +512,19 @@ jq -rs \
                  | if ($t | length) > 0 then ("  ·  " | paint($c_sep)) + ($t | dim) else "" end)
        else "" end) as $line2
 
-  # 展開或收合。預設跟著忙閒走（在跑=展開、收工=收合），
-  # fold 檔只有在它比本輪 prompt 新的時候才蓋過預設。
-    | (($fold_mtime > 0 and $promptts != ""
-        and $fold_mtime > ($promptts | epoch)) as $override
-       | if   $override and $fold_state == "expanded"  then true
-         elif $override and $fold_state == "collapsed" then false
+  # 展開或收合。預設跟著忙閒走（在跑=展開、收工=收合）。
+  #
+  # fold 檔分兩種：
+  #   temp: 開頭 → 暫時，只有在檔案比本輪 prompt 新的時候才算數，
+  #                下一則指示一送出就自動失效，回到預設。
+  #   沒前綴    → 持續，一直算數，直到改回 auto（把檔案刪掉）。
+    | (($fold_state | startswith("temp:")) as $is_temp
+       | ($fold_state | ltrimstr("temp:")) as $want
+       | ($fold_mtime > 0
+          and (($is_temp | not)
+               or ($promptts != "" and $fold_mtime > ($promptts | epoch)))) as $active
+       | if   $active and $want == "expanded"  then true
+         elif $active and $want == "collapsed" then false
          else $running end) as $expanded
 
   # 歷史區：展開時 $hist_n 筆，收合時 1 筆。新的在上。

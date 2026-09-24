@@ -68,11 +68,16 @@
 # HISTORY_LINES=5
 
 # 展開／收合預設跟著忙閒走：這一輪還在跑就展開、收工就收合。
-# 想手動覆寫就跑切換腳本（在 CC 裡用 ! 前綴）：
-#   !~/.claude/statusline-model-call/fold.sh            切換
-#   !~/.claude/statusline-model-call/fold.sh expand     強制展開
-#   !~/.claude/statusline-model-call/fold.sh auto       回到自動
-# 覆寫只在當下這一輪有效，下一輪自動回到預設，不必記得清。
+# 想改就用 slash command（純本機，不會呼叫模型）：
+#
+#   /model-call-expand            暫時切換 —— 下一則指示送出就失效
+#   /model-call-expand expand     持續展開模式
+#   /model-call-expand collapse   持續收合模式
+#   /model-call-expand auto       回到自動（預設）
+#
+# 「暫時」與「持續」分開，是因為它們是不同的需求：暫時是「我現在想多看
+# 兩眼」，持續是「我就是要它一直這樣」。混在一起的話，想長期固定的人
+# 會發現設定莫名其妙被還原。
 # FOLD_FILE="$CLAUDE_DIR/statusline-model-call/fold"
 
 # 主參數預設依終端寬度自動塞滿該行，放不下才截斷加 …（CJK 以兩欄計）
