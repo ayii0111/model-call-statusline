@@ -58,7 +58,14 @@ C_ERR="203;115;115"      # 磚紅       — 上一個工具失敗 ✘
 # ============================================================
 SHOW_INFLIGHT=1      # 0 = 不輸出「當前狀態」那行
 SHOW_LAST=1          # 0 = 不輸出歷史那幾行
-INFLIGHT_MAXLEN=20   # 主參數超過幾個字就截斷（CJK 佔兩欄，別調太大）
+# 主參數的截斷：預設依終端寬度自動塞滿該行（CJK/emoji 以兩欄計），
+# 放不下才在尾端加 …。Claude Code 呼叫 statusLine 時會帶 COLUMNS。
+# INFLIGHT_MAXLEN > 0 時另外再設上限（單位：顯示欄數），0 = 不設上限。
+INFLIGHT_MAXLEN=0
+# 行尾保留的欄數，避免貼齊右緣時被 Claude Code 的內距擠掉。
+LINE_MARGIN=4
+# 取不到終端寬度時的退路（欄數）。
+FALLBACK_COLS=100
 
 # ============================================================
 # 展開 / 收合
@@ -174,6 +181,13 @@ EX_MCP_JSON=$(to_json_array "${EXCLUDE_MCP[@]}")
 EX_AGENT_JSON=$(to_json_array "${EXCLUDE_AGENT[@]}")
 SPINNER_FRAME="${SPINNER_FRAMES[$(( $(date +%s) % ${#SPINNER_FRAMES[@]} ))]}"
 
+# 終端寬度：Claude Code 會帶 COLUMNS；沒有就試 tput，再不行用退路值。
+# 扣掉行尾保留欄數後，就是每一行可用的顯示寬度。
+TERM_COLS="${COLUMNS:-}"
+case "$TERM_COLS" in ''|*[!0-9]*) TERM_COLS=$(tput cols 2>/dev/null) ;; esac
+case "$TERM_COLS" in ''|*[!0-9]*|0) TERM_COLS=$FALLBACK_COLS ;; esac
+TERM_COLS=$(( TERM_COLS - LINE_MARGIN ))
+
 # 手動覆寫的狀態與其 mtime（epoch 秒）。檔案不存在就是空字串 + 0，
 # jq 那邊會因為 mtime 追不上本輪 prompt 的時間而忽略它。
 FOLD_STATE=""; FOLD_MTIME=0
@@ -197,6 +211,7 @@ jq -rs \
   --argjson show_inflight "$SHOW_INFLIGHT" \
   --argjson show_last     "$SHOW_LAST" \
   --argjson maxlen  "$INFLIGHT_MAXLEN" \
+  --argjson cols    "$TERM_COLS" \
   --argjson hist_n  "$HISTORY_LINES" \
   --arg     fold_state  "$FOLD_STATE" \
   --argjson fold_mtime  "$FOLD_MTIME" \
@@ -216,11 +231,23 @@ jq -rs \
   map(select(.isSidechain != true))
 
   # ---- 找出最後一筆「真正的 user prompt」的索引 ----
-  # 條件: type=user、非 meta、content 不是 tool_result 回填
-  | (to_entries
+  # 條件: type=user、非 meta、content 不是 tool_result 回填、也不是 CC 的介面產物
+  #
+  # 介面產物指的是 ! 開頭的 bash 指令與它的輸出（<bash-input> / <bash-stdout>）
+  # 以及 slash command 的本機輸出（<local-command-stdout>）。它們在 transcript 裡
+  # 跟真正的提問長得一模一樣：type=user、isMeta 為空、content 是純字串。
+  # 不排掉的話，只要按一次展開熱鍵（它就是送一行 ! 指令），$start 就會跳到那行，
+  # 把你正想回頭看的那一輪工具紀錄整個切掉 —— 展開後反而是空的。
+  # 註：<command-name>（slash command 本身）不在此列，那是真的提問。
+  | def ui_artifact: (type == "string") and
+      (startswith("<bash-input>") or startswith("<bash-stdout>")
+       or startswith("<bash-stderr>") or startswith("<local-command-stdout>"));
+
+    (to_entries
      | map(select(
          .value.type == "user"
          and (.value.isMeta != true)
+         and ((.value.message.content // "") | ui_artifact | not)
          and (
            (.value.message.content | type) == "string"
            or ((.value.message.content // []) | type) == "array"
@@ -236,7 +263,10 @@ jq -rs \
   # ---- 判斷這一輪是否仍在進行（尚未走到 Stop）----
   # 最後一筆對話訊息若是 user（剛送出 prompt，或工具結果剛回填），
   # 或是帶 tool_use 的 assistant（工具正在跑），都代表 agent 還沒收工。
-  | ((map(select(.type == "user" or .type == "assistant")) | last) as $tail
+  # 同樣要濾掉 CC 的介面產物：! 指令與其輸出是 type=user，
+  # 不濾的話，收工後按一次展開熱鍵就會被誤判成「又開始跑了」而顯示思考中。
+  | ((map(select((.type == "user" and ((.message.content // "") | ui_artifact | not))
+                 or .type == "assistant")) | last) as $tail
      | ($tail.type == "user")
        or ($tail.type == "assistant"
            and (($tail.message.content // []) | any(.type == "tool_use")))
@@ -371,7 +401,30 @@ jq -rs \
              else "" end)
          // "");
 
-    def trunc($n): if (length > $n) then (.[0:$n] + "…") else . end;
+  # ---- 顯示寬度：CJK、全形、emoji 佔兩欄，其餘一欄 ----
+    def cw: if (. >= 4352 and . <= 4447)        # 1100–115F 諺文字母
+               or (. >= 8986 and . <= 8987)     # 231A–231B ⌚⌛
+               or (. >= 9193 and . <= 9203)     # 23E9–23F3 ⏩…⏳
+               or (. >= 11904 and . <= 42191)   # 2E80–A4CF CJK 部首、假名、漢字
+               or (. >= 44032 and . <= 55203)   # AC00–D7A3 諺文音節
+               or (. >= 63744 and . <= 64255)   # F900–FAFF 相容漢字
+               or (. >= 65072 and . <= 65103)   # FE30–FE4F 直排標點
+               or (. >= 65280 and . <= 65376)   # FF00–FF60 全形
+               or (. >= 65504 and . <= 65510)   # FFE0–FFE6 全形符號
+               or (. >= 127744 and . <= 129791) # 1F300–1FAFF emoji
+               or (. >= 131072 and . <= 262141) # 20000–3FFFD 擴充漢字
+            then 2 else 1 end;
+    def dwidth: [explode[] | cw] | add // 0;
+
+  # 依顯示寬度截斷；放不下時保留一欄給 …。
+    def truncw($w):
+      if dwidth <= $w then .
+      elif $w < 1 then ""
+      else reduce explode[] as $c ({s: [], w: 0, done: false};
+             if .done then .
+             elif .w + ($c | cw) > $w - 1 then .done = true
+             else .s += [$c] | .w += ($c | cw) end)
+           | (.s | implode) + "…" end;
 
   # 耗時：timestamp 是 ISO 毫秒精度，fromdateiso8601 不吃小數，先削掉。
     def epoch: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
@@ -425,14 +478,20 @@ jq -rs \
   # 兩行共用的排版：<記號> <歸屬 ▸> <工具>  <主參數>  ·  <耗時>
   # 記號與記號的顏色由呼叫端決定（⏳ / ✔ / ✘），其餘三層亮度固定。
   # attributionSkill 帶 plugin 前綴時只取冒號後那段 —— 第一行的 🎯 已經有全名了。
+  # 主參數的可用寬度 = 終端寬度 − 其餘各段的寬度（再受 $maxlen 上限約束）。
     | def row($mark; $markc; $call; $dur):
-        ($mark | paint($markc)) + " "
-        + (if (($call.attr // "") | length) > 0
-           then (($call.attr | split(":") | last) | dim) + (" ▸ " | paint($c_sep))
-           else "" end)
-        + ($call.name | toollabel | paint($c_tool))
-        + (($call | mainparam) as $m
-           | if ($m | length) > 0 then "  " + ($m | trunc($maxlen) | paint($c_main)) else "" end)
+        (($call.attr // "") | if length > 0 then split(":") | last else "" end) as $attr
+        | ($call.name | toollabel) as $tool
+        | (if ($dur | length) > 0 then "  ·  " + $dur else "" end) as $tail
+        | ($mark + " " + (if ($attr | length) > 0 then $attr + " ▸ " else "" end)
+           + $tool + "  " + $tail) as $rest
+        | ($cols - ($rest | dwidth)) as $room
+        | (if $maxlen > 0 and $maxlen < $room then $maxlen else $room end) as $budget
+        | ($mark | paint($markc)) + " "
+        + (if ($attr | length) > 0 then ($attr | dim) + (" ▸ " | paint($c_sep)) else "" end)
+        + ($tool | paint($c_tool))
+        + (($call | mainparam | truncw($budget)) as $m
+           | if ($m | length) > 0 then "  " + ($m | paint($c_main)) else "" end)
         + (if ($dur | length) > 0 then ("  ·  " | paint($c_sep)) + ($dur | dim) else "" end);
 
   # 第二行：有工具在跑就顯示它；沒有但這一輪還沒結束，就顯示「思考中」。
