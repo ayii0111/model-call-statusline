@@ -1,0 +1,6 @@
+{
+  "name": "model-call",
+  "version": "0.1.0",
+  "description": "以提示框上方的 band 顯示本輪調用的工具、skill、MCP、subagent、hook 與即時串流狀態",
+  "types": "./types/index.d.ts"
+}

@@ -1,0 +1,1 @@
+{ "name": "stream-tap", "version": "0.1.0", "description": "旁聽模型串流，把即時狀態寫給 statusline-model-call 讀" }

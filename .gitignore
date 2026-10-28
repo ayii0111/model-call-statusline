@@ -9,6 +9,9 @@
 *.swp
 *.swo
 
+# mod 的型別檔：引擎每次載入時自動產生，不手動維護
+mods/*/.claude-plugin/types/
+
 # 日誌與暫存
 *.log
 *.tmp
