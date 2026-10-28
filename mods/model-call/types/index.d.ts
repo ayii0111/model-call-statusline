@@ -15,6 +15,8 @@ export type HistItem =
       del?: number    // Edit / Write 刪除的行數
     }
   | { kind: 'think'; ms: number; at: number }
+  // 一段文字回覆；只有接在思考後面的才畫出來（帶著那段思考的秒數）。
+  | { kind: 'reply'; ms: number; chars: number; at: number }
   // 新的一輪從這裡開始；紀錄跨輪保留，靠它分出輪與輪。
   | { kind: 'divider'; at: number }
 

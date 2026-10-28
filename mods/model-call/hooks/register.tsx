@@ -374,6 +374,9 @@ export const register: Register = on => {
             t.counts.think += 1
           })
         }
+      } else if (o.kind === 'text') {
+        const ms = now - o.start, chars = o.json.length
+        if (chars > 0) push(t => { t.hist.push({ kind: 'reply', ms, chars, at: o.start }) })
       } else if (o.kind === 'tool' && o.id !== undefined) {
         genMs.set(o.id, now - o.start)
       }
@@ -409,6 +412,15 @@ export const register: Register = on => {
           const start = c.kind === 'thinking' && !hadBlock ? stepStart : now
           hadBlock = true
           begin({ index: c.index, kind: c.kind, start, json: '', param: '' })
+        }
+        // 文字的內容累積在 json，只用來數字數。
+        if (c.kind === 'text' && open) {
+          open.json += c.text ?? ''
+          if (now - lastPush >= STREAM_THROTTLE_MS) {
+            lastPush = now
+            const chars = open.json.length
+            push(t => { if (t.live?.phase === 'text') t.live.chars = chars })
+          }
         }
       } else if (c.kind === 'tool') {
         hadBlock = true
@@ -645,6 +657,15 @@ export const register: Register = on => {
     const LIVE = tick % 2 === 0 ? ' ●' : '  '
     const phaseRow = (label: string, since: number): Line =>
       [[LIVE, C.spin], [' ', C.dim], [label, C.dim], ['  ·  ', C.sep], [fmt(now - since), C.dim]]
+    // 工具那一行的耗時：思考 + 生成 + 執行。思考 = 呼叫這個工具之前的那段思考，
+    // 生成 = 模型把參數寫出來的時間，執行 = 工具實際跑的時間。
+    // 不到一秒的段落省略；只剩最後一段時就只寫秒數。文字回覆的最後一段叫「回覆」。
+    const timeTail = (think: number, gen: number, exec: string, label = '執行') => {
+      const pre = [think >= 1000 ? `思考 ${fmt(think)}` : '', gen >= 1000 ? `生成 ${fmt(gen)}` : ''].filter(s => s !== '')
+      return pre.length === 0 ? exec : [...pre, `${label} ${exec}`].join(' + ')
+    }
+    // 還在等工具跑完的那段思考，由當前列帶著（見歷史段的說明）。
+    let pendingThink = 0
 
     // ---- 歷史：展開時 histLines 筆，收合時 1 筆；舊的在上、新的在下 ----
     if (t !== null && cfg.showLast) {
@@ -663,12 +684,37 @@ export const register: Register = on => {
       const prev = [...segs.slice(0, -1)].reverse().find(s => s.length > 0) ?? []
       const shownSegs = isRunning ? [prev, cur] : [[...segs].reverse().find(s => s.length > 0) ?? []]
 
+      // 思考後面接著工具或文字回覆：思考的秒數併進下一行（思考 + 生成 + 執行、
+      // 思考 + 回覆），不另佔一列。後面什麼都沒接的思考（被中斷等）才單獨成 ✻ 一列。
+      // 沒接在思考後面的文字回覆不畫：它不是調用，只是順口說明。
+      // 這一輪最後一段思考若還在等它的工具或回覆結束，先交給當前列帶著（pendingThink），
+      // 結束時當前列原地變成紀錄，秒數一路跟著，不會先冒出 ✻ 再縮掉。
+      type Merged = Exclude<HistItem, { kind: 'divider' }> & { count: number; think: number }
+      const hasLiveNext = t.running[0] !== undefined || t.live?.phase === 'tool' || t.live?.phase === 'text'
+      const folded = shownSegs.map((seg, si) => {
+        const out: Merged[] = []
+        let carry: Extract<HistItem, { kind: 'think' }> | null = null
+        for (const h of seg) {
+          if (h.kind === 'think') {
+            if (carry) out.push({ ...carry, count: 1, think: 0 })
+            carry = h
+            continue
+          }
+          if (h.kind !== 'reply' || carry) out.push({ ...h, count: 1, think: carry?.ms ?? 0 })
+          carry = null
+        }
+        if (carry) {
+          if (isRunning && si === shownSegs.length - 1 && hasLiveNext) pendingThink = carry.ms
+          else out.push({ ...carry, count: 1, think: 0 })
+        }
+        return out
+      })
+
       // 同一輪裡對同一個檔案的 Edit / Write 合併成一行：次數、增刪行數、耗時加總。
       // 一行一行列出來只看得出「一直在改同一個檔」，合成一行反而有代表性。
       // 合併只在同一輪之內，不跨輪。
-      type Merged = Exclude<HistItem, { kind: 'divider' }> & { count: number }
       const merged: Merged[] = []
-      for (const seg of shownSegs) {
+      for (const seg of folded) {
         const byFile = new Map<string, Merged>()
         for (const h of seg) {
           if (h.kind === 'tool' && DIFF_TOOLS.includes(h.name) && h.param !== '') {
@@ -680,16 +726,14 @@ export const register: Register = on => {
               m.del = (m.del ?? 0) + (h.del ?? 0)
               m.ms += h.ms
               m.genMs += h.genMs
+              m.think += h.think
               m.isError = m.isError || h.isError
               m.at = h.at   // 排在最後一次修改的位置
               continue
             }
-            const fresh: Merged = { ...h, count: 1 }
-            byFile.set(key, fresh)
-            merged.push(fresh)
-          } else {
-            merged.push({ ...h, count: 1 })
+            byFile.set(key, h)
           }
+          merged.push(h)
         }
       }
 
@@ -699,10 +743,10 @@ export const register: Register = on => {
         if (h.kind === 'think') {
           // 💭 是雙寬 emoji，與 ✔ ● 對不齊，紀錄列改用單寬的 ✻（CC 自己的思考動畫也是它）。
           lines.push([[' ✻', C.spin], [' ', C.dim], ['思考', C.tool], ['  ·  ', C.sep], [fmt(h.ms), C.dim]])
+        } else if (h.kind === 'reply') {
+          lines.push(row(' ✔', C.ok, '', '回覆', `${kchars(h.chars)} 字`, timeTail(h.think, 0, fmt(h.ms), '回覆')))
         } else {
-          // 生成 = 模型把參數寫出來的時間，執行 = 工具實際跑的時間。
-          // 生成不到一秒（多數工具）就只寫執行耗時。
-          const tail = h.genMs >= 1000 ? `生成 ${fmt(h.genMs)} + 執行 ${fmt(h.ms)}` : fmt(h.ms)
+          const tail = timeTail(h.think, h.genMs, fmt(h.ms))
           // 圖示都是單寬，前面補一格，讓工具名與其他列對齊。
           lines.push(row(h.isError ? ' ✘' : ' ✔', h.isError ? C.err : C.ok, h.attr, h.name, h.param, tail,
                          { add: h.add, del: h.del }, h.count))
@@ -717,15 +761,21 @@ export const register: Register = on => {
       const cur = t.running[0]
       const lv = t.live
       if (cur?.waitingSince !== undefined)
-        lines.push(row(LIVE, C.spin, '等你核准', cur.name, cur.param, fmt(now - cur.waitingSince)))
-      else if (cur) lines.push(row(LIVE, C.spin, cur.attr, cur.name, cur.param, fmt(now - cur.start)))
+        lines.push(row(LIVE, C.spin, '等你核准', cur.name, cur.param, timeTail(pendingThink, 0, fmt(now - cur.waitingSince)).replace('執行 ', '等 ')))
+      // 與結束後的紀錄同一種寫法，結束時只換圖示、秒數停住。
+      else if (cur) lines.push(row(LIVE, C.spin, cur.attr, cur.name, cur.param, timeTail(pendingThink, cur.genMs, fmt(now - cur.start))))
       else if (lv?.phase === 'tool') {
         const size = lv.lines !== undefined ? `${lv.lines} 行` : `${kchars(lv.chars)} 字`
-        lines.push(row(LIVE, C.spin, t.attr, lv.name ?? '', lv.param ?? '', `生成中 ${size}  ·  ${fmt(now - lv.since)}`))
+        const think = pendingThink >= 1000 ? `思考 ${fmt(pendingThink)} + ` : ''
+        lines.push(row(LIVE, C.spin, t.attr, lv.name ?? '', lv.param ?? '', `${think}生成中 ${size}  ·  ${fmt(now - lv.since)}`))
       }
       else if (lv?.phase === 'thinking') lines.push(phaseRow('思考中', lv.since))
-      // 回覆中不顯示：它不是調用。開始回覆前的思考已經原地變成 ✻ 紀錄了。
-      else if (lv?.phase === 'text') { /* 不顯示 */ }
+      // 回覆中：接在思考後面的，由思考中那一列原地轉成回覆中，帶著思考秒數，
+      // 結束時再原地變成 ✔ 回覆。沒接在思考後面的不顯示：它不是調用。
+      else if (lv?.phase === 'text') {
+        if (pendingThink > 0)
+          lines.push(row(LIVE, C.spin, '', '回覆中', `${kchars(lv.chars)} 字`, timeTail(pendingThink, 0, fmt(now - lv.since), '回覆')))
+      }
       // 請求送出後、第一個片段到之前，遠端已經在讀對話、開始思考，一併算思考中。
       else if (lv?.phase === 'request') lines.push(phaseRow('思考中', lv.since))
       else lines.push(phaseRow('思考中', t.lastEventAt))
