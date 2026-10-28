@@ -92,6 +92,19 @@ FALLBACK_COLS=100
 HISTORY_LINES=5      # 展開時顯示幾筆歷史
 FOLD_FILE="$CLAUDE_DIR/statusline-model-call/fold"
 
+# ============================================================
+# 即時串流（stream-tap mod）
+#
+# transcript 以「區塊」為單位落地，Write 這類參數很大的工具要等整份內容
+# 串流完才寫進去，生成那段時間只看得到「思考中」。stream-tap mod 在 CC
+# 程序內旁聽 turn.step，把當下在生成什麼寫到 LIVE_DIR/<session_id>.json。
+#
+# 有這個檔就用它判斷第二行（等待回應 / 思考中 / 回覆中 / 工具參數生成中），
+# 並把思考列入歷史；沒有就退回純 transcript 的判斷，行為與以往相同。
+# ============================================================
+LIVE_DIR="$CLAUDE_DIR/statusline-model-call/live"
+THINK_MIN_SEC=1      # 短於這個秒數的思考不列入歷史
+
 # 色盤：不綁定特定類別，而是「依實際出現的區段順序」由前往後取用。
 # 例如只有 🔧 和 🪝 有內容時，🔧 取第 1 色、🪝 取第 2 色。
 PALETTE=(
@@ -155,6 +168,14 @@ FAKE_TRANSCRIPT='{"type":"user","message":{"role":"user","content":"demo"}}
 
 input=$(cat)
 TRANSCRIPT=$(printf '%s' "$input" | jq -r '.transcript_path // empty' 2>/dev/null)
+SESSION_ID=$(printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null)
+
+# stream-tap 的即時狀態；不存在或壞掉一律當成 null。
+LIVE_JSON=null
+if [ -n "$SESSION_ID" ] && [ -f "$LIVE_DIR/$SESSION_ID.json" ]; then
+  LIVE_JSON=$(jq -c . "$LIVE_DIR/$SESSION_ID.json" 2>/dev/null) || LIVE_JSON=null
+  [ -n "$LIVE_JSON" ] || LIVE_JSON=null
+fi
 
 if [ "$FAKE_DEMO" != "1" ] && { [ -z "$TRANSCRIPT" ] || [ ! -f "$TRANSCRIPT" ]; }; then
   fallback
@@ -223,6 +244,8 @@ jq -rs \
   --argjson hist_n  "$HISTORY_LINES" \
   --arg     fold_state  "$FOLD_STATE" \
   --argjson fold_mtime  "$FOLD_MTIME" \
+  --argjson live        "$LIVE_JSON" \
+  --argjson think_min   "$THINK_MIN_SEC" \
   --argjson palette   "$PALETTE_JSON" \
   --argjson ex_hook   "$EX_HOOK_JSON" \
   --argjson ex_tool   "$EX_TOOL_JSON" \
@@ -396,8 +419,9 @@ jq -rs \
   #   3. 都沒有就空字串，只顯示工具名。
   # MCP 這裡刻意主次對調：類別層顯示 server，主參數顯示 tool 段 ——
   # 卡住時你要知道的是 notion-search 還是 notion-fetch，不是 server 是誰。
-    def mainparam: . as $c | ($c.input) as $i | ($c.name) as $n
-      | ($i.description
+    def mainparam: . as $c | ($c.input // {}) as $i | ($c.name) as $n
+      | ($c.param          # stream-tap 從生成到一半的參數裡撈出來的
+         // $i.description
          // (if   ($n | startswith("mcp__"))      then ($n | split("__")[2] // "")
              elif ($n=="Read" or $n=="Edit" or $n=="Write" or $n=="NotebookEdit")
                                                   then (($i.file_path // $i.notebook_path // "") | split("/") | last // "")
@@ -449,8 +473,17 @@ jq -rs \
       if ($a == null or $a == "" or $b == null or $b == "") then ""
       else (($b | epoch) - ($a | epoch)) | fmt end;
 
+  # ---- stream-tap 的紀錄 ----
+  # 只取本輪 prompt 之後的。時間單位是毫秒。
+    ((if $promptts == "" then 0 else ($promptts | epoch) end) * 1000) as $promptms
+    | (($live.recent // []) | map(select(.start >= $promptms))) as $recs
+  # 思考：短於 $think_min 秒的不算，否則每一步都會冒出一筆 0s。
+    | ($recs | map(select(.kind == "thinking" and (.end - .start) >= $think_min * 1000))) as $thinks
+  # 工具參數的生成時間，以 tool_use_id 對回 transcript 的那一筆。
+    | ($recs | map(select(.kind == "tool" and .id != null) | {key: .id, value: .}) | from_entries) as $gens
+
   # ---- 聚合成 "名稱×次數"（次數為 1 時省略）----
-    def tally($c): group_by(.)
+    | def tally($c): group_by(.)
       | map((.[0] | paint($c)) + (if length > 1 then ("×\(length)" | dim) else "" end))
       | join(" ");
 
@@ -461,7 +494,8 @@ jq -rs \
       { emoji: "🎯", items: (.skill + .cmd) },
       { emoji: "🔌", items: .mcp            },
       { emoji: "🤖", items: .agent          },
-      { emoji: "🪝", items: .hook           }
+      { emoji: "🪝", items: .hook           },
+      { emoji: "💭", items: ($thinks | map("思考")) }
     ]
     | map(select(.items | length > 0))
     | to_entries
@@ -505,7 +539,23 @@ jq -rs \
   # 第二行：有工具在跑就顯示它；沒有但這一輪還沒結束，就顯示「思考中」。
   # 後者不是裝飾 —— 工具執行中位數 2 秒、思考中位數 4 秒，
   # 少了這個分支，這一行在你真正在等的那段時間反而是空的。
+  #
+  # 有 stream-tap 的即時狀態時優先用它：transcript 在生成途中是空白的，
+  # 它卻知道此刻是在等回應、思考、回覆，還是在生成哪個工具的參數。
+  # 條件是這一輪還在跑、它不是 done、而且是本輪之內的狀態。
+    ($live.live // null) as $lv
+    | ($lv != null and $running and $lv.phase != "done" and $lv.since >= $promptms) as $use_live
+    | def since_ms: ((now * 1000 - .) / 1000) | fmt;
+      def kchars: if . >= 1000 then "\((. / 100 | floor) / 10)k" else tostring end;
+      def phase_row($label): ("⏳" | paint($c_spin)) + " " + ($label | dim)
+        + ("  ·  " | paint($c_sep)) + ($lv.since | since_ms | dim);
     (if   $show_inflight != 1 then ""
+       elif $use_live and $lv.phase == "tool" then
+         row("⏳"; $c_spin; {name: $lv.name, param: ($lv.param // ""), attr: ""};
+             "生成中 \($lv.chars | kchars) 字  ·  \($lv.since | since_ms)")
+       elif $use_live and $lv.phase == "thinking" then phase_row("思考中")
+       elif $use_live and $lv.phase == "text"     then phase_row("回覆中")
+       elif $use_live and $lv.phase == "request"  then phase_row("等待回應")
        elif $cur != null        then row("⏳"; $c_spin; $cur; ($cur.ts | elapsed))
        elif $running            then ("⏳" | paint($c_spin)) + " " + ("思考中" | dim)
               + (($lastts | elapsed) as $t
@@ -528,13 +578,27 @@ jq -rs \
          else $running end) as $expanded
 
   # 歷史區：展開時 $hist_n 筆，收合時 1 筆。新的在上。
+  # 工具與思考依開始時間混排。工具的參數若生成超過一秒，耗時後面補上生成時間
+  # —— 例如 Write 執行只要 0s，但你實際等了 30 秒在等它把檔案內容寫出來。
     | (if $show_last != 1 then []
-       else ($hist[0 : (if $expanded then $hist_n else 1 end)]
-             | map(. as $h | ($results[$h.id]) as $r
-                   | row((if $r.err then "✘" else "✔" end);
-                         (if $r.err then $c_err else $c_ok end);
-                         $h;
-                         between($h.ts; $r.t))))
+       else ( [ ($hist[] | {t: ((.ts // "") | if . == "" then 0 else epoch end), tool: .}),
+                ($thinks[] | {t: (.start / 1000), think: .}) ]
+              | sort_by(-.t)
+              | .[0 : (if $expanded then $hist_n else 1 end)]
+              | map(if .think != null then
+                      .think as $k
+                      | ("💭" | paint($c_spin)) + " " + ("思考" | paint($c_tool))
+                        + ("  ·  " | paint($c_sep))
+                        + ((($k.end - $k.start) / 1000) | fmt | dim)
+                    else
+                      .tool as $h | ($results[$h.id]) as $r | ($gens[$h.id]) as $g
+                      | row((if $r.err then "✘" else "✔" end);
+                            (if $r.err then $c_err else $c_ok end);
+                            $h;
+                            between($h.ts; $r.t)
+                            + (if $g != null and ($g.end - $g.start) >= 1000
+                               then "（生成 \((($g.end - $g.start) / 1000) | fmt)）" else "" end))
+                    end) )
        end) as $histrows
 
     | ([$line1, $line2] + $histrows) | map(select(length > 0)) | join("\n")
