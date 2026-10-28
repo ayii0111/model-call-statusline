@@ -3,9 +3,9 @@
 // 這是 statusline-model-call 的 mod 版。由下往上長，與 CLI 的對話一樣：
 //
 //   ────────────────────────────────────────────
-//   💭 思考  ·  8s                                                    ← 紀錄（舊的在上）
+//    ✻ 思考  ·  8s                                                   ← 紀錄（舊的在上）
 //    ✔ Read  model-call.sh  ·  1s
-//    ● zsh-rule ▸ Write  review.py  ·  生成中 120 行  ·  12s  ..     ← 進行中（尾巴是動畫）
+//    ● zsh-rule ▸ Write  review.py  ·  生成中 120 行  ·  12s         ← 進行中（● 每秒閃爍）
 //   ────────────────────────────────────────────
 //   ⏵⏵ model-call  🔧 Bash×3 Read×2 │ 🎯 zsh-rule │ 🪝 PreToolUse×3  [展開]   ← 本輪累計
 //
@@ -637,24 +637,20 @@ export const register: Register = on => {
       line1.push([`${s.emoji} `, C.dim], ...tally(s.items, hex(cfg.palette[i % cfg.palette.length] ?? cfg.dim), C.dim))
     })
     const isRunning = t?.isRunning === true
-    // loading 動畫只放在進行中的那一列尾巴，累計列不再重複放。
-    const spin = cfg.spinner[tick % Math.max(1, cfg.spinner.length)] ?? ''
-    const spinTail: Line = [['  ', C.dim], [spin, C.spin]]
     if (segs.length === 0) line1.push(['-', C.dim])
     // 開合狀態只是標示；要切換是點左邊的 ⏵⏵ model-call。
     line1.push(['  ', C.dim], [isExpanded ? '[展開]' : '[收合]', C.dim])
 
-    // 共用排版：<記號> <歸屬 ▸> <工具>  <主參數>  <+增 −刪>  ·  <尾巴> <after>
-    // 主參數吃掉剩下的寬度，放不下才截斷。after 是進行中那一列尾巴的動畫。
+    // 共用排版：<記號> <歸屬 ▸> <工具>  <主參數>  <+增 −刪>  ·  <尾巴>
+    // 主參數吃掉剩下的寬度，放不下才截斷。
     const row = (mark: string, markC: string, attr: string, name: string, param: string, tail: string,
-                 diff?: { add?: number; del?: number }, count = 1, after: Line = []): Line => {
+                 diff?: { add?: number; del?: number }, count = 1): Line => {
       const a = attr.includes(':') ? attr.split(':').pop() ?? attr : attr
       const tool = toolLabel(name)
       const times = count > 1 ? `×${count}` : ''
       const hasDiff = diff?.add !== undefined || diff?.del !== undefined
       const plus = `+${diff?.add ?? 0}`, minus = `−${diff?.del ?? 0}`
       const rest = `${mark} ${a ? `${a} ▸ ` : ''}${tool}${times}  ${hasDiff ? `  ${plus} ${minus}` : ''}${tail ? `  ·  ${tail}` : ''}`
-        + after.map(s => s[0]).join('')
       let room = cols - dwidth(rest)
       if (cfg.maxlen > 0 && cfg.maxlen < room) room = cfg.maxlen
       const m = truncw(param, room)
@@ -665,16 +661,14 @@ export const register: Register = on => {
       if (m) out.push(['  ', C.dim], [m, C.main])
       if (hasDiff) out.push(['  ', C.dim], [plus, C.ok], [' ', C.dim], [minus, C.err])
       if (tail) out.push(['  ·  ', C.sep], [tail, C.dim])
-      out.push(...after)
       return out
     }
-    // 進行中那一列的圖示，選得與完成後的樣子接得上，結束時原地換掉：
-    //   工具  ●  →  ✔ / ✘（同樣前面補一格，兩欄寬）
-    //   思考  💭 思考中  →  💭 思考
-    // 尾巴再掛 loading 動畫，表示還在跑。
-    const LIVE = ' ●'
+    // 進行中那一列（工具、思考都一樣）用一個閃爍的點，每秒亮暗交替，
+    // 結束時原地換成紀錄的圖示：工具 ● → ✔ / ✘，思考 ● → ✻。
+    // 紀錄列的圖示一律「前面一格 + 單寬符號」，● 與 ✔ 在同一欄。
+    const LIVE = tick % 2 === 0 ? ' ●' : '  '
     const phaseRow = (label: string, since: number): Line =>
-      [['💭', C.spin], [' ', C.dim], [label, C.dim], ['  ·  ', C.sep], [fmt(now - since), C.dim], ...spinTail]
+      [[LIVE, C.spin], [' ', C.dim], [label, C.dim], ['  ·  ', C.sep], [fmt(now - since), C.dim]]
 
     // ---- 歷史：展開時 histLines 筆，收合時 1 筆；舊的在上、新的在下 ----
     if (t !== null && cfg.showLast) {
@@ -727,12 +721,13 @@ export const register: Register = on => {
       const n = isExpanded ? cfg.histLines : 0
       for (const h of n === 0 ? [] : merged.sort((x, y) => x.at - y.at).slice(-n)) {
         if (h.kind === 'think') {
-          lines.push([['💭', C.spin], [' ', C.dim], ['思考', C.tool], ['  ·  ', C.sep], [fmt(h.ms), C.dim]])
+          // 💭 是雙寬 emoji，與 ✔ ● 對不齊，紀錄列改用單寬的 ✻（CC 自己的思考動畫也是它）。
+          lines.push([[' ✻', C.spin], [' ', C.dim], ['思考', C.tool], ['  ·  ', C.sep], [fmt(h.ms), C.dim]])
         } else {
           // 生成 = 模型把參數寫出來的時間，執行 = 工具實際跑的時間。
           // 生成不到一秒（多數工具）就只寫執行耗時。
           const tail = h.genMs >= 1000 ? `生成 ${fmt(h.genMs)} + 執行 ${fmt(h.ms)}` : fmt(h.ms)
-          // ✔ ✘ 只佔一欄，💭 與進行中的留空佔兩欄；前面補一格，讓工具名與其他列對齊。
+          // 圖示都是單寬，前面補一格，讓工具名與其他列對齊。
           lines.push(row(h.isError ? ' ✘' : ' ✔', h.isError ? C.err : C.ok, h.attr, h.name, h.param, tail,
                          { add: h.add, del: h.del }, h.count))
         }
@@ -740,21 +735,20 @@ export const register: Register = on => {
     }
 
     // ---- 當前：貼在紀錄下方 ----
-    // 進行中的這一列結束時，會原地變成最新的一筆紀錄（工具 → ✔、思考 → 💭），
+    // 進行中的這一列結束時，會原地變成最新的一筆紀錄（工具 → ✔、思考 → ✻），
     // 一進一出列數不變，所以不需要另外佔位。
     if (t !== null && cfg.showInflight && isRunning) {
       const cur = t.running[0]
       const lv = t.live
       if (cur?.waitingSince !== undefined)
-        lines.push(row(LIVE, C.spin, '等你核准', cur.name, cur.param, fmt(now - cur.waitingSince), undefined, 1, spinTail))
-      else if (cur) lines.push(row(LIVE, C.spin, cur.attr, cur.name, cur.param, fmt(now - cur.start), undefined, 1, spinTail))
+        lines.push(row(LIVE, C.spin, '等你核准', cur.name, cur.param, fmt(now - cur.waitingSince)))
+      else if (cur) lines.push(row(LIVE, C.spin, cur.attr, cur.name, cur.param, fmt(now - cur.start)))
       else if (lv?.phase === 'tool') {
         const size = lv.lines !== undefined ? `${lv.lines} 行` : `${kchars(lv.chars)} 字`
-        lines.push(row(LIVE, C.spin, t.attr, lv.name ?? '', lv.param ?? '', `生成中 ${size}  ·  ${fmt(now - lv.since)}`,
-                       undefined, 1, spinTail))
+        lines.push(row(LIVE, C.spin, t.attr, lv.name ?? '', lv.param ?? '', `生成中 ${size}  ·  ${fmt(now - lv.since)}`))
       }
       else if (lv?.phase === 'thinking') lines.push(phaseRow('思考中', lv.since))
-      // 回覆中不顯示：它不是調用。開始回覆前的思考已經原地變成 💭 紀錄了。
+      // 回覆中不顯示：它不是調用。開始回覆前的思考已經原地變成 ✻ 紀錄了。
       else if (lv?.phase === 'text') { /* 不顯示 */ }
       // 請求送出後、第一個片段到之前，遠端已經在讀對話、開始思考，一併算思考中。
       else if (lv?.phase === 'request') lines.push(phaseRow('思考中', lv.since))
