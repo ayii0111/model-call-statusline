@@ -1,13 +1,10 @@
-// model-call —— 在提示框上方的 band 顯示本輪調用了什麼
+// model-call —— 在 statusLine 顯示本輪調用了什麼
 //
-// 這是 statusline-model-call 的 mod 版。由下往上長，與 CLI 的對話一樣：
+// 這是 statusline-model-call 的 mod 版。累計列在最上面，紀錄由上往下長：
 //
-//   ────────────────────────────────────────────
-//    ✻ 思考  ·  8s                                                   ← 紀錄（舊的在上）
-//    ✔ Read  model-call.sh  ·  1s
-//    ● zsh-rule ▸ Write  review.py  ·  生成中 120 行  ·  12s         ← 進行中（● 每秒閃爍）
-//   ────────────────────────────────────────────
 //   ⏵⏵ model-call  🔧 Bash×3 Read×2 │ 🎯 zsh-rule │ 🪝 PreToolUse×3  [展開]   ← 本輪累計
+//    ✔ Read  model-call.sh  ·  思考 8s + 執行 1s                       ← 紀錄（舊的在上）
+//    ● zsh-rule ▸ Write  review.py  ·  生成中 120 行  ·  12s         ← 進行中（● 每秒閃爍）
 //
 // 差別在資料來源：舊版每秒解析整份 transcript，而 transcript 以「區塊」為單位
 // 落地，Write 生成檔案內容的那段時間什麼都看不到。這裡全部改由事件驅動：
@@ -17,9 +14,13 @@
 //   skill.prompt                                 —— 歸屬的 skill
 //   classic.*                                    —— settings 裡的 hook
 //
+// mod 自己不畫：把組好的各列（文字 + 顏色）寫到 VIEW_DIR/<session_id>.json，
+// 由 statusline/model-call-view.sh 每秒讀出來，依當下終端寬度截斷後印出。
+// 位置因此與舊版相同，在 statusLine 裡、其他工具那一行的下面。
+//
 // 設定沿用舊版的 ~/.claude/statusline-model-call/config.sh（排除清單、配色、筆數）。
-// 展開收合改為純手動：點累計列尾端的按鈕切換，不再跟著 agent 忙閒自動收合，
-// 也不再讀舊版的 fold 檔。
+// 展開收合與舊版相同：預設跟著忙閒走（在跑=展開、收工=收合），
+// fold 檔（fold.sh 寫的）可以暫時或持續覆寫。
 
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
@@ -27,15 +28,11 @@ import type { EngineInterface, Register } from 'claude-code'
 import type { HistItem, Turn } from '../types'
 
 const turnAtom = atom({ plugin: 'model-call', key: 'turn' } as const, null)
-// 每秒加一，只在這一輪還在跑時推進，讓耗時與 loading 動畫跟著跳。
-const tickAtom = atom({ plugin: 'model-call', key: 'tick' } as const, 0)
-// 紀錄展開或收合：只由使用者點按鈕切換，不跟著 agent 忙閒走。
-// 另存一份在 $.store，跨 session 保留上次的選擇。
-const expandedAtom = atom({ plugin: 'model-call', key: 'isExpanded' } as const, true)
-const STORE_EXPANDED = 'isExpanded'
 
 const HIST_KEEP = 40
 const STREAM_THROTTLE_MS = 300
+// 寫檔的最短間隔；期間的變化留到下一次時鐘再寫。statusLine 每秒才讀一次，再密也沒用。
+const VIEW_THROTTLE_MS = 250
 
 // ============================================================
 // 設定：預設值與舊版 model-call.sh 相同，config.sh 有寫就覆寫
@@ -180,14 +177,16 @@ function freshTurn(now: number, prev: Turn | null): Turn {
   }
 }
 
-function mut($: EngineInterface, fn: (t: Turn) => void) {
-  return update($, turnAtom, t => {
+async function mut($: EngineInterface, fn: (t: Turn) => void) {
+  const r = await update($, turnAtom, t => {
     if (t === null) return t
     const c = clone(t)
     fn(c)
     if (c.hist.length > HIST_KEEP) c.hist.splice(0, c.hist.length - HIST_KEEP)
     return c
   })
+  void publish($)
+  return r
 }
 
 // 工具參數的生成時間：串流裡量到，tool.call 開始時取走。只是過渡用，放模組變數即可。
@@ -254,12 +253,9 @@ const fmt = (ms: number) => {
 }
 const kchars = (n: number) => (n >= 1000 ? `${Math.floor(n / 100) / 10}k` : `${n}`)
 
-// "R;G;B" → "#rrggbb"
-const hex = (rgb: string) =>
-  '#' + rgb.split(';').map(x => Math.max(0, Math.min(255, Number(x) || 0)).toString(16).padStart(2, '0')).join('')
-
-// 一行 = 一串 [文字, 顏色]
-type Seg = [string, string]
+// 一行 = 一串 [文字, 顏色 "R;G;B"]；第三格 1 = 主參數，放不下時由腳本截斷這一段。
+// 寬度只有 statusLine 腳本知道（CC 呼叫它時帶 COLUMNS），所以截斷留給它做。
+type Seg = [string, string] | [string, string, 1]
 type Line = Seg[]
 
 // 聚合成 "名稱×次數"（次數為 1 時省略），依名稱排序，與舊版 group_by 一致。
@@ -278,21 +274,266 @@ function tally(items: string[], c: string, dim: string): Line {
 }
 
 // ============================================================
+// 組出要顯示的各列
+// ============================================================
+function buildLines(t: Turn | null, cfg: Config, isExpanded: boolean, now: number): Line[] {
+  const C = cfg
+  const lines: Line[] = []
+
+  // ---- 累計列：最上面 ----
+  const line1: Line = [['⏵⏵ model-call', C.prefix], ['  ', C.dim]]
+  const segs = t === null ? [] : [
+    { emoji: '🔧', items: t.counts.builtin },
+    { emoji: '🎯', items: t.counts.skill },
+    { emoji: '🔌', items: t.counts.mcp },
+    { emoji: '🤖', items: t.counts.agent },
+    { emoji: '🪝', items: t.counts.hook },
+    { emoji: '💭', items: Array<string>(t.counts.think).fill('思考') },
+  ].filter(s => s.items.length > 0)
+  segs.forEach((s, i) => {
+    if (i > 0) line1.push([' ', C.dim], ['│', C.sep], [' ', C.dim])
+    line1.push([`${s.emoji} `, C.dim], ...tally(s.items, cfg.palette[i % cfg.palette.length] ?? cfg.dim, C.dim))
+  })
+  const isRunning = t?.isRunning === true
+  if (segs.length === 0) line1.push(['-', C.dim])
+  line1.push(['  ', C.dim], [isExpanded ? '[展開]' : '[收合]', C.dim])
+  lines.push(line1)
+  if (t === null) return lines
+
+  // 共用排版：<記號> <歸屬 ▸> <工具>  <主參數>  <+增 −刪>  ·  <尾巴>
+  // 主參數標成可截斷，吃掉剩下的寬度（腳本處理）；INFLIGHT_MAXLEN 的上限在這裡先套。
+  const row = (mark: string, markC: string, attr: string, name: string, param: string, tail: string,
+               diff?: { add?: number; del?: number }, count = 1): Line => {
+    const a = attr.includes(':') ? attr.split(':').pop() ?? attr : attr
+    const times = count > 1 ? `×${count}` : ''
+    const hasDiff = diff?.add !== undefined || diff?.del !== undefined
+    const m = cfg.maxlen > 0 ? truncw(param, cfg.maxlen) : param
+    const out: Line = [[mark, markC], [' ', C.dim]]
+    if (a) out.push([a, C.dim], [' ▸ ', C.sep])
+    out.push([toolLabel(name), C.tool])
+    if (times) out.push([times, C.dim])
+    if (m) out.push(['  ', C.dim], [m, C.main, 1])
+    if (hasDiff) out.push(['  ', C.dim], [`+${diff?.add ?? 0}`, C.ok], [' ', C.dim], [`−${diff?.del ?? 0}`, C.err])
+    if (tail) out.push(['  ·  ', C.sep], [tail, C.dim])
+    return out
+  }
+  // 進行中那一列（工具、思考都一樣）用一個閃爍的點，每秒亮暗交替，
+  // 結束時原地換成紀錄的圖示：工具 ● → ✔ / ✘，思考 ● → ✻。
+  // 紀錄列的圖示一律是單寬符號，貼齊左緣，與累計列的 ⏵⏵ 同一欄；● 與 ✔ 也在同一欄。
+  const LIVE = Math.floor(now / 1000) % 2 === 0 ? '●' : ' '
+  const phaseRow = (label: string, since: number): Line =>
+    [[LIVE, C.spin], [' ', C.dim], [label, C.dim], ['  ·  ', C.sep], [fmt(now - since), C.dim]]
+  // 工具那一行的耗時：思考 + 生成 + 執行。思考 = 呼叫這個工具之前的那段思考，
+  // 生成 = 模型把參數寫出來的時間，執行 = 工具實際跑的時間。
+  // 不到一秒的段落省略；只剩最後一段時就只寫秒數。文字回覆的最後一段叫「回覆」。
+  const timeTail = (think: number, gen: number, exec: string, label = '執行') => {
+    const pre = [think >= 1000 ? `思考 ${fmt(think)}` : '', gen >= 1000 ? `生成 ${fmt(gen)}` : ''].filter(s => s !== '')
+    return pre.length === 0 ? exec : [...pre, `${label} ${exec}`].join(' + ')
+  }
+  // 還在等工具跑完的那段思考，由當前列帶著（見歷史段的說明）。
+  let pendingThink = 0
+
+  // ---- 歷史：展開時 histLines 筆，收合時最近 1 筆；舊的在上、新的在下 ----
+  if (cfg.showLast) {
+    // 以輪（LLM 一次回覆到停止）為單位。分隔線就是輪的邊界。
+    //   收工時：只顯示剛結束的這一輪。
+    //   進行中：上一輪的先留著，這一輪的接在下面長；等這一輪停止才清掉上一輪。
+    // 不在送出提問、或這一輪第一筆紀錄出現時就整批換掉，切換只發生在
+    // 回覆停止這個本來就預期畫面會變的時間點。
+    const all = [...t.hist].sort((x, y) => x.at - y.at)
+    const segs: Exclude<HistItem, { kind: 'divider' }>[][] = [[]]
+    for (const h of all) {
+      if (h.kind === 'divider') segs.push([])
+      else segs[segs.length - 1]!.push(h)
+    }
+    const cur = segs[segs.length - 1] ?? []
+    const prev = [...segs.slice(0, -1)].reverse().find(s => s.length > 0) ?? []
+    const shownSegs = isRunning ? [prev, cur] : [[...segs].reverse().find(s => s.length > 0) ?? []]
+
+    // 思考後面接著工具或文字回覆：思考的秒數併進下一行（思考 + 生成 + 執行、
+    // 思考 + 回覆），不另佔一列。後面什麼都沒接的思考（被中斷等）才單獨成 ✻ 一列。
+    // 沒接在思考後面的文字回覆不畫：它不是調用，只是順口說明。
+    // 這一輪最後一段思考若還在等它的工具或回覆結束，先交給當前列帶著（pendingThink），
+    // 結束時當前列原地變成紀錄，秒數一路跟著，不會先冒出 ✻ 再縮掉。
+    type Merged = Exclude<HistItem, { kind: 'divider' }> & { count: number; think: number }
+    const hasLiveNext = t.running[0] !== undefined || t.live?.phase === 'tool' || t.live?.phase === 'text'
+    const folded = shownSegs.map((seg, si) => {
+      const out: Merged[] = []
+      let carry: Extract<HistItem, { kind: 'think' }> | null = null
+      for (const h of seg) {
+        if (h.kind === 'think') {
+          if (carry) out.push({ ...carry, count: 1, think: 0 })
+          carry = h
+          continue
+        }
+        if (h.kind !== 'reply' || carry) out.push({ ...h, count: 1, think: carry?.ms ?? 0 })
+        carry = null
+      }
+      if (carry) {
+        if (isRunning && si === shownSegs.length - 1 && hasLiveNext) pendingThink = carry.ms
+        else out.push({ ...carry, count: 1, think: 0 })
+      }
+      return out
+    })
+
+    // 同一輪裡對同一個檔案的 Edit / Write 合併成一行：次數、增刪行數、耗時加總。
+    // 一行一行列出來只看得出「一直在改同一個檔」，合成一行反而有代表性。
+    // 合併只在同一輪之內，不跨輪。
+    const merged: Merged[] = []
+    for (const seg of folded) {
+      const byFile = new Map<string, Merged>()
+      for (const h of seg) {
+        if (h.kind === 'tool' && DIFF_TOOLS.includes(h.name) && h.param !== '') {
+          const key = `${h.name}\u0000${h.param}`
+          const m = byFile.get(key)
+          if (m && m.kind === 'tool') {
+            m.count += 1
+            m.add = (m.add ?? 0) + (h.add ?? 0)
+            m.del = (m.del ?? 0) + (h.del ?? 0)
+            m.ms += h.ms
+            m.genMs += h.genMs
+            m.think += h.think
+            m.isError = m.isError || h.isError
+            m.at = h.at   // 排在最後一次修改的位置
+            continue
+          }
+          byFile.set(key, h)
+        }
+        merged.push(h)
+      }
+    }
+
+    // 收合只留一筆：優先留最近一次真的調用的工具。最後一筆多半是收尾的回覆，
+    // 只留它看不出這一輪做了什麼；整輪都沒有工具時才退回最後一筆。
+    merged.sort((x, y) => x.at - y.at)
+    const lastTool = [...merged].reverse().find(h => h.kind === 'tool')
+    const picked = isExpanded ? merged.slice(-cfg.histLines) : lastTool ? [lastTool] : merged.slice(-1)
+    for (const h of picked) {
+      if (h.kind === 'think') {
+        // 💭 是雙寬 emoji，與 ✔ ● 對不齊，紀錄列改用單寬的 ✻（CC 自己的思考動畫也是它）。
+        lines.push([['✻', C.spin], [' ', C.dim], ['思考', C.tool], ['  ·  ', C.sep], [fmt(h.ms), C.dim]])
+      } else if (h.kind === 'reply') {
+        // 回覆不是調用，不用 ✔；✎（寫字）與 ✔ ✻ 同屬單寬的 Dingbats 符號，欄位對得齊。
+        lines.push(row('✎', C.tool, '', '回覆',`${kchars(h.chars)} 字`, timeTail(h.think, 0, fmt(h.ms), '回覆')))
+      } else {
+        lines.push(row(h.isError ? '✘' : '✔', h.isError ? C.err : C.ok, h.attr, h.name, h.param,
+                       timeTail(h.think, h.genMs, fmt(h.ms)), { add: h.add, del: h.del }, h.count))
+      }
+    }
+  }
+
+  // ---- 當前：接在紀錄下方 ----
+  // 進行中的這一列結束時，會原地變成最新的一筆紀錄（工具 → ✔、思考 → ✻），
+  // 一進一出列數不變，所以不需要另外佔位。
+  if (cfg.showInflight && isRunning) {
+    const cur = t.running[0]
+    const lv = t.live
+    if (cur?.waitingSince !== undefined)
+      lines.push(row(LIVE, C.spin, '等你核准', cur.name, cur.param, timeTail(pendingThink, 0, fmt(now - cur.waitingSince)).replace('執行 ', '等 ')))
+    // 與結束後的紀錄同一種寫法，結束時只換圖示、秒數停住。
+    else if (cur) lines.push(row(LIVE, C.spin, cur.attr, cur.name, cur.param, timeTail(pendingThink, cur.genMs, fmt(now - cur.start))))
+    else if (lv?.phase === 'tool') {
+      const size = lv.lines !== undefined ? `${lv.lines} 行` : `${kchars(lv.chars)} 字`
+      const think = pendingThink >= 1000 ? `思考 ${fmt(pendingThink)} + ` : ''
+      lines.push(row(LIVE, C.spin, t.attr, lv.name ?? '', lv.param ?? '', `${think}生成中 ${size}  ·  ${fmt(now - lv.since)}`))
+    }
+    else if (lv?.phase === 'thinking') lines.push(phaseRow('思考中', lv.since))
+    // 回覆中：接在思考後面的，由思考中那一列原地轉成回覆中，帶著思考秒數，
+    // 結束時再原地變成 ✔ 回覆。沒接在思考後面的不顯示：它不是調用。
+    else if (lv?.phase === 'text') {
+      if (pendingThink > 0)
+        lines.push(row(LIVE, C.spin, '', '回覆中', `${kchars(lv.chars)} 字`, timeTail(pendingThink, 0, fmt(now - lv.since), '回覆')))
+    }
+    // 請求送出後、第一個片段到之前，遠端已經在讀對話、開始思考，一併算思考中。
+    else if (lv?.phase === 'request') lines.push(phaseRow('思考中', lv.since))
+    else lines.push(phaseRow('思考中', t.lastEventAt))
+
+    // 子代理各佔一列，接在當前列下方：它是誰、在做哪件事、此刻用哪個工具。
+    //   ↳ 🤖 Explore  找出設定檔 ▸ Grep  turn.step  ·  3s  ·  第 12 次
+    for (const a of t.agents) {
+      const head: Line = [[' ↳ ', C.sep],['🤖 ', C.dim], [a.type, C.tool]]
+      if (a.desc) head.push(['  ', C.dim], [a.desc, C.dim])
+      if (a.cur) {
+        head.push([' ▸ ', C.sep], [toolLabel(a.cur.name), C.tool])
+        if (a.cur.param) head.push(['  ', C.dim], [a.cur.param, C.main, 1])
+        head.push(['  ·  ', C.sep], [fmt(now - a.cur.start), C.dim], ['  ·  ', C.sep], [`第 ${a.calls} 次`, C.dim])
+      } else {
+        head.push(['  ·  ', C.sep], [`思考中 ${fmt(now - a.lastEventAt)}`, C.dim])
+        if (a.calls > 0) head.push(['  ·  ', C.sep], [`已用 ${a.calls} 次工具`, C.dim])
+      }
+      lines.push(head)
+    }
+  }
+  return lines
+}
+
+// ============================================================
+// 展開 / 收合（與舊版相同）
+//
+// 預設跟著忙閒走：在跑就展開、收工就收合（只留最近 1 筆）。
+// fold 檔可以覆寫，內容分兩種：
+//   temp:expanded / temp:collapsed  暫時 —— 檔案比本輪提問新才算數，下一輪自動失效
+//   expanded      / collapsed       持續 —— 一直有效，直到刪掉檔案（回到自動）
+// ============================================================
+async function isExpandedNow($: EngineInterface, t: Turn | null): Promise<boolean> {
+  const running = t?.isRunning === true
+  try {
+    const path = `${await baseDir($)}/statusline-model-call/fold`
+    const st = await $.fs.stat(path)
+    const raw = (await $.fs.read(path)).split('\n')[0]?.trim() ?? ''
+    const isTemp = raw.startsWith('temp:')
+    const want = raw.replace(/^temp:/, '')
+    const isActive = !isTemp || (t !== null && st.mtimeMs > t.startedAt)
+    if (isActive && want === 'expanded') return true
+    if (isActive && want === 'collapsed') return false
+  } catch {}
+  return running
+}
+
+// ============================================================
+// 寫出：VIEW_DIR/<session_id>.json，給 statusLine 腳本讀
+//
+// 狀態一變就寫，但兩次之間至少隔 VIEW_THROTTLE_MS；被擋下的變化標成 dirty，
+// 由時鐘補寫。在跑的時候時鐘每秒也寫一次，讓耗時與閃爍跟著動。
+// 寫入排成一條鏈，後寫的蓋前面。
+// ============================================================
+let lastWrite = 0
+let isDirty = false
+let writing: Promise<void> = Promise.resolve()
+
+async function publish($: EngineInterface, force = false): Promise<void> {
+  const now = Date.now()
+  if (!force && now - lastWrite < VIEW_THROTTLE_MS) { isDirty = true; return }
+  lastWrite = now
+  isDirty = false
+  try {
+    const t = await read($, turnAtom)
+    const cfg = await loadConfig($)
+    const lines = buildLines(t, cfg, await isExpandedNow($, t), now)
+    const path = `${await baseDir($)}/statusline-model-call/view/${await $.session.id()}.json`
+    const text = JSON.stringify({ v: 1, updated: now, lines })
+    writing = writing.then(() => $.fs.write(path, text)).catch(() => {})
+  } catch {}
+}
+
+// ============================================================
 // 註冊
 // ============================================================
 export const register: Register = on => {
-  // ---- 計時：這一輪在跑時每秒推進 tick，band 讀了它就會跟著重畫 ----
+  // ---- 時鐘：補寫被節流擋下的變化；在跑時每換一秒寫一次，耗時與閃爍才會動 ----
   on('session.start', async ($, e, next) => {
-    try {
-      const saved = await $.store.get(STORE_EXPANDED)
-      if (typeof saved === 'boolean') await update($, expandedAtom, () => saved)
-    } catch {}
-    $.clock.every(1000, () => {
+    let lastSec = 0
+    $.clock.every(VIEW_THROTTLE_MS, () => {
       void (async () => {
+        const sec = Math.floor(Date.now() / 1000)
         const t = await read($, turnAtom)
-        if (t?.isRunning) await update($, tickAtom, n => n + 1)
+        if (isDirty || (t?.isRunning === true && sec !== lastSec)) {
+          lastSec = sec
+          await publish($, true)
+        }
       })().catch(() => {})
     })
+    void publish($, true)
     return next(e)
   })
 
@@ -307,6 +548,7 @@ export const register: Register = on => {
         if (cmd !== undefined && !excluded(cmd, cfg.ex.skill)) t.counts.skill.push(cmd)
         return t
       })
+      void publish($)
     }
     return next(e)
   })
@@ -319,6 +561,7 @@ export const register: Register = on => {
         if (t === null || !t.isRunning) return freshTurn(now, t)
         return t
       })
+      void publish($)
     }
     return next(e)
   })
@@ -581,7 +824,7 @@ export const register: Register = on => {
   on('classic.Notification', async ($, e, next) => { await countHook($, 'Notification'); return next(e) })
 
   // ---- 藏起每輪結尾的「✻ Cooked for 49s」 ----
-  // 這一輪做了什麼、花多久，band 已經有了，那一行只是佔版面。
+  // 這一輪做了什麼、花多久，狀態列已經有了，那一行只是佔版面。
   // 兩種情況照舊顯示：ctrl+o 的完整紀錄，以及它在提示「還在等背景代理」時。
   on('ui.render', { component: 'TurnDuration' }, async ($, e, next) => {
     if (e.props.isExpanded === true || e.props.waitingFor !== undefined) return next(e)
@@ -589,259 +832,4 @@ export const register: Register = on => {
     return <Box display="none" />
   })
 
-  // ---- 繪製 ----
-  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    if (e.props.hasSurvey) return next(e)
-
-    const t = await read($, turnAtom)
-    const tick = await read($, tickAtom)
-    const isExpanded = await read($, expandedAtom)
-    const cfg = await loadConfig($)
-    // 左邊留白，與 statusLine 的縮排對齊，不貼著終端機邊緣。
-    const PAD = 2
-    const cols = e.props.bodyColumns - PAD
-    const now = Date.now()
-    const C = {
-      prefix: hex(cfg.prefix), spin: hex(cfg.spin), dim: hex(cfg.dim), sep: hex(cfg.sep),
-      tool: hex(cfg.tool), main: hex(cfg.main), ok: hex(cfg.ok), err: hex(cfg.err),
-    }
-    // 由下往上長，與 CLI 的對話一樣：舊的紀錄在上、新的貼著底部，
-    // 當前那一行在紀錄下方，本輪累計固定在最底下。
-    const lines: Line[] = []
-
-    // ---- 累計列（最後才放進 lines，排在最底） ----
-    // 前綴 ⏵⏵ model-call 另外畫成按鈕，這裡只放它後面的部分。
-    const line1: Line = [['  ', C.dim]]
-    const segs = t === null ? [] : [
-      { emoji: '🔧', items: t.counts.builtin },
-      { emoji: '🎯', items: t.counts.skill },
-      { emoji: '🔌', items: t.counts.mcp },
-      { emoji: '🤖', items: t.counts.agent },
-      { emoji: '🪝', items: t.counts.hook },
-      { emoji: '💭', items: Array<string>(t.counts.think).fill('思考') },
-    ].filter(s => s.items.length > 0)
-    segs.forEach((s, i) => {
-      if (i > 0) line1.push([' ', C.dim], ['│', C.sep], [' ', C.dim])
-      line1.push([`${s.emoji} `, C.dim], ...tally(s.items, hex(cfg.palette[i % cfg.palette.length] ?? cfg.dim), C.dim))
-    })
-    const isRunning = t?.isRunning === true
-    if (segs.length === 0) line1.push(['-', C.dim])
-    // 開合狀態只是標示；要切換是點左邊的 ⏵⏵ model-call。
-    line1.push(['  ', C.dim], [isExpanded ? '[展開]' : '[收合]', C.dim])
-
-    // 共用排版：<記號> <歸屬 ▸> <工具>  <主參數>  <+增 −刪>  ·  <尾巴>
-    // 主參數吃掉剩下的寬度，放不下才截斷。
-    const row = (mark: string, markC: string, attr: string, name: string, param: string, tail: string,
-                 diff?: { add?: number; del?: number }, count = 1): Line => {
-      const a = attr.includes(':') ? attr.split(':').pop() ?? attr : attr
-      const tool = toolLabel(name)
-      const times = count > 1 ? `×${count}` : ''
-      const hasDiff = diff?.add !== undefined || diff?.del !== undefined
-      const plus = `+${diff?.add ?? 0}`, minus = `−${diff?.del ?? 0}`
-      const rest = `${mark} ${a ? `${a} ▸ ` : ''}${tool}${times}  ${hasDiff ? `  ${plus} ${minus}` : ''}${tail ? `  ·  ${tail}` : ''}`
-      let room = cols - dwidth(rest)
-      if (cfg.maxlen > 0 && cfg.maxlen < room) room = cfg.maxlen
-      const m = truncw(param, room)
-      const out: Line = [[mark, markC], [' ', C.dim]]
-      if (a) out.push([a, C.dim], [' ▸ ', C.sep])
-      out.push([tool, C.tool])
-      if (times) out.push([times, C.dim])
-      if (m) out.push(['  ', C.dim], [m, C.main])
-      if (hasDiff) out.push(['  ', C.dim], [plus, C.ok], [' ', C.dim], [minus, C.err])
-      if (tail) out.push(['  ·  ', C.sep], [tail, C.dim])
-      return out
-    }
-    // 進行中那一列（工具、思考都一樣）用一個閃爍的點，每秒亮暗交替，
-    // 結束時原地換成紀錄的圖示：工具 ● → ✔ / ✘，思考 ● → ✻。
-    // 紀錄列的圖示一律「前面一格 + 單寬符號」，● 與 ✔ 在同一欄。
-    const LIVE = tick % 2 === 0 ? ' ●' : '  '
-    const phaseRow = (label: string, since: number): Line =>
-      [[LIVE, C.spin], [' ', C.dim], [label, C.dim], ['  ·  ', C.sep], [fmt(now - since), C.dim]]
-    // 工具那一行的耗時：思考 + 生成 + 執行。思考 = 呼叫這個工具之前的那段思考，
-    // 生成 = 模型把參數寫出來的時間，執行 = 工具實際跑的時間。
-    // 不到一秒的段落省略；只剩最後一段時就只寫秒數。文字回覆的最後一段叫「回覆」。
-    const timeTail = (think: number, gen: number, exec: string, label = '執行') => {
-      const pre = [think >= 1000 ? `思考 ${fmt(think)}` : '', gen >= 1000 ? `生成 ${fmt(gen)}` : ''].filter(s => s !== '')
-      return pre.length === 0 ? exec : [...pre, `${label} ${exec}`].join(' + ')
-    }
-    // 還在等工具跑完的那段思考，由當前列帶著（見歷史段的說明）。
-    let pendingThink = 0
-
-    // ---- 歷史：展開時 histLines 筆，收合時 1 筆；舊的在上、新的在下 ----
-    if (t !== null && cfg.showLast) {
-      // 以輪（LLM 一次回覆到停止）為單位。分隔線就是輪的邊界。
-      //   收工時：只顯示剛結束的這一輪。
-      //   進行中：上一輪的先留著，這一輪的接在下面長；等這一輪停止才清掉上一輪。
-      // 不在送出提問、或這一輪第一筆紀錄出現時就整批換掉，切換只發生在
-      // 回覆停止這個本來就預期畫面會變的時間點。
-      const all = [...t.hist].sort((x, y) => x.at - y.at)
-      const segs: Exclude<HistItem, { kind: 'divider' }>[][] = [[]]
-      for (const h of all) {
-        if (h.kind === 'divider') segs.push([])
-        else segs[segs.length - 1]!.push(h)
-      }
-      const cur = segs[segs.length - 1] ?? []
-      const prev = [...segs.slice(0, -1)].reverse().find(s => s.length > 0) ?? []
-      const shownSegs = isRunning ? [prev, cur] : [[...segs].reverse().find(s => s.length > 0) ?? []]
-
-      // 思考後面接著工具或文字回覆：思考的秒數併進下一行（思考 + 生成 + 執行、
-      // 思考 + 回覆），不另佔一列。後面什麼都沒接的思考（被中斷等）才單獨成 ✻ 一列。
-      // 沒接在思考後面的文字回覆不畫：它不是調用，只是順口說明。
-      // 這一輪最後一段思考若還在等它的工具或回覆結束，先交給當前列帶著（pendingThink），
-      // 結束時當前列原地變成紀錄，秒數一路跟著，不會先冒出 ✻ 再縮掉。
-      type Merged = Exclude<HistItem, { kind: 'divider' }> & { count: number; think: number }
-      const hasLiveNext = t.running[0] !== undefined || t.live?.phase === 'tool' || t.live?.phase === 'text'
-      const folded = shownSegs.map((seg, si) => {
-        const out: Merged[] = []
-        let carry: Extract<HistItem, { kind: 'think' }> | null = null
-        for (const h of seg) {
-          if (h.kind === 'think') {
-            if (carry) out.push({ ...carry, count: 1, think: 0 })
-            carry = h
-            continue
-          }
-          if (h.kind !== 'reply' || carry) out.push({ ...h, count: 1, think: carry?.ms ?? 0 })
-          carry = null
-        }
-        if (carry) {
-          if (isRunning && si === shownSegs.length - 1 && hasLiveNext) pendingThink = carry.ms
-          else out.push({ ...carry, count: 1, think: 0 })
-        }
-        return out
-      })
-
-      // 同一輪裡對同一個檔案的 Edit / Write 合併成一行：次數、增刪行數、耗時加總。
-      // 一行一行列出來只看得出「一直在改同一個檔」，合成一行反而有代表性。
-      // 合併只在同一輪之內，不跨輪。
-      const merged: Merged[] = []
-      for (const seg of folded) {
-        const byFile = new Map<string, Merged>()
-        for (const h of seg) {
-          if (h.kind === 'tool' && DIFF_TOOLS.includes(h.name) && h.param !== '') {
-            const key = `${h.name}\u0000${h.param}`
-            const m = byFile.get(key)
-            if (m && m.kind === 'tool') {
-              m.count += 1
-              m.add = (m.add ?? 0) + (h.add ?? 0)
-              m.del = (m.del ?? 0) + (h.del ?? 0)
-              m.ms += h.ms
-              m.genMs += h.genMs
-              m.think += h.think
-              m.isError = m.isError || h.isError
-              m.at = h.at   // 排在最後一次修改的位置
-              continue
-            }
-            byFile.set(key, h)
-          }
-          merged.push(h)
-        }
-      }
-
-      // 收合 = 完全不顯示紀錄（只留當前列與累計列）。
-      const n = isExpanded ? cfg.histLines : 0
-      for (const h of n === 0 ? [] : merged.sort((x, y) => x.at - y.at).slice(-n)) {
-        if (h.kind === 'think') {
-          // 💭 是雙寬 emoji，與 ✔ ● 對不齊，紀錄列改用單寬的 ✻（CC 自己的思考動畫也是它）。
-          lines.push([[' ✻', C.spin], [' ', C.dim], ['思考', C.tool], ['  ·  ', C.sep], [fmt(h.ms), C.dim]])
-        } else if (h.kind === 'reply') {
-          lines.push(row(' ✔', C.ok, '', '回覆', `${kchars(h.chars)} 字`, timeTail(h.think, 0, fmt(h.ms), '回覆')))
-        } else {
-          const tail = timeTail(h.think, h.genMs, fmt(h.ms))
-          // 圖示都是單寬，前面補一格，讓工具名與其他列對齊。
-          lines.push(row(h.isError ? ' ✘' : ' ✔', h.isError ? C.err : C.ok, h.attr, h.name, h.param, tail,
-                         { add: h.add, del: h.del }, h.count))
-        }
-      }
-    }
-
-    // ---- 當前：貼在紀錄下方 ----
-    // 進行中的這一列結束時，會原地變成最新的一筆紀錄（工具 → ✔、思考 → ✻），
-    // 一進一出列數不變，所以不需要另外佔位。
-    if (t !== null && cfg.showInflight && isRunning) {
-      const cur = t.running[0]
-      const lv = t.live
-      if (cur?.waitingSince !== undefined)
-        lines.push(row(LIVE, C.spin, '等你核准', cur.name, cur.param, timeTail(pendingThink, 0, fmt(now - cur.waitingSince)).replace('執行 ', '等 ')))
-      // 與結束後的紀錄同一種寫法，結束時只換圖示、秒數停住。
-      else if (cur) lines.push(row(LIVE, C.spin, cur.attr, cur.name, cur.param, timeTail(pendingThink, cur.genMs, fmt(now - cur.start))))
-      else if (lv?.phase === 'tool') {
-        const size = lv.lines !== undefined ? `${lv.lines} 行` : `${kchars(lv.chars)} 字`
-        const think = pendingThink >= 1000 ? `思考 ${fmt(pendingThink)} + ` : ''
-        lines.push(row(LIVE, C.spin, t.attr, lv.name ?? '', lv.param ?? '', `${think}生成中 ${size}  ·  ${fmt(now - lv.since)}`))
-      }
-      else if (lv?.phase === 'thinking') lines.push(phaseRow('思考中', lv.since))
-      // 回覆中：接在思考後面的，由思考中那一列原地轉成回覆中，帶著思考秒數，
-      // 結束時再原地變成 ✔ 回覆。沒接在思考後面的不顯示：它不是調用。
-      else if (lv?.phase === 'text') {
-        if (pendingThink > 0)
-          lines.push(row(LIVE, C.spin, '', '回覆中', `${kchars(lv.chars)} 字`, timeTail(pendingThink, 0, fmt(now - lv.since), '回覆')))
-      }
-      // 請求送出後、第一個片段到之前，遠端已經在讀對話、開始思考，一併算思考中。
-      else if (lv?.phase === 'request') lines.push(phaseRow('思考中', lv.since))
-      else lines.push(phaseRow('思考中', t.lastEventAt))
-
-      // 子代理各佔一列，貼在當前列下方：它是誰、在做哪件事、此刻用哪個工具。
-      //   ↳ 🤖 Explore  找出設定檔 ▸ Grep  turn.step  ·  3s  ·  第 12 次
-      for (const a of t.agents) {
-        const head: Line = [['  ↳ ', C.sep], ['🤖 ', C.dim], [a.type, C.tool]]
-        if (a.desc) head.push(['  ', C.dim], [a.desc, C.dim])
-        if (a.cur) {
-          const label = toolLabel(a.cur.name)
-          const tail = `  ·  ${fmt(now - a.cur.start)}  ·  第 ${a.calls} 次`
-          const used = dwidth(head.map(s => s[0]).join('') + ` ▸ ${label}  ` + tail)
-          const p = truncw(a.cur.param, cols - used)
-          head.push([' ▸ ', C.sep], [label, C.tool])
-          if (p) head.push(['  ', C.dim], [p, C.main])
-          head.push(['  ·  ', C.sep], [fmt(now - a.cur.start), C.dim], ['  ·  ', C.sep], [`第 ${a.calls} 次`, C.dim])
-        } else {
-          head.push(['  ·  ', C.sep], [`思考中 ${fmt(now - a.lastEventAt)}`, C.dim])
-          if (a.calls > 0) head.push(['  ·  ', C.sep], [`已用 ${a.calls} 次工具`, C.dim])
-        }
-        lines.push(head)
-      }
-    }
-
-    // 高度不夠時自己挑：band 與提示框共用畫面底部（最多半個終端機高），
-    // 輸入多行時留給 band 的列數會變少。超出的話 CC 只顯示最上面幾列，
-    // 最重要的累計列反而被擠掉，所以由下往上保留：累計列、當前列、
-    // 再來才是紀錄，紀錄從最舊的開始捨棄。
-    // 上緣的邊界線、累計列上方的分隔線各佔一列。空間不夠時先讓出上緣線，
-    // 再讓出分隔線；紀錄與當前列至少要有一列，分隔線才有意義。
-    const hasBorder = e.props.maxRows >= 2
-    const hasSep = lines.length > 0 && e.props.maxRows >= 3
-    const room = Math.max(0, e.props.maxRows - 1 - (hasBorder ? 1 : 0) - (hasSep ? 1 : 0))
-    const shown = room === 0 ? [] : lines.slice(-room)
-    const rule = (key: string) => draw([['─'.repeat(Math.max(0, cols)), C.sep]], key)
-
-    const { Box, Button, Text } = $.ui.resolve(e)
-    const draw = (l: Line, key: string) => (
-      <Text key={key} wrap="truncate-end">
-        {l.map(([s, c], j) => <Text key={`s${j}`} color={c}>{s}</Text>)}
-      </Text>
-    )
-
-    // 開合：點 ⏵⏵ model-call 本身就切換（全螢幕版面才收得到點擊）。
-    // 用 plain 拿掉 [ ] 外框，平常看起來與文字無異；滑鼠指著時會反白，
-    // 那是引擎對 Button 的固定行為，關不掉。
-    const toggle = async () => {
-      const v = await update($, expandedAtom, x => !x)
-      await $.store.set(STORE_EXPANDED, v).catch(() => {})
-    }
-
-    return (
-      <Box flexDirection="column" paddingLeft={PAD}>
-        {hasBorder && rule('border')}
-        {shown.map((l, i) => draw(l, `l${i}`))}
-        {hasSep && shown.length > 0 && rule('sep')}
-        <Box flexDirection="row">
-          <Box flexShrink={0}>
-            <Button key="fold" plain onPress={toggle}>
-              <Text color={C.prefix}>⏵⏵ model-call</Text>
-            </Button>
-          </Box>
-          <Box flexShrink={1}>{draw(line1, 'sum')}</Box>
-        </Box>
-      </Box>
-    )
-  })
 }

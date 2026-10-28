@@ -76,6 +76,6 @@ export type Turn = {
 
 declare module 'claude-code' {
   interface PluginState {
-    'model-call': { turn: Turn | null; tick: number; isExpanded: boolean }
+    'model-call': { turn: Turn | null }
   }
 }
