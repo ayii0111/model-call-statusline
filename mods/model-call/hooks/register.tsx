@@ -41,7 +41,6 @@ const STREAM_THROTTLE_MS = 300
 // 設定：預設值與舊版 model-call.sh 相同，config.sh 有寫就覆寫
 // ============================================================
 type Config = {
-  user: string; userBg: string
   prefix: string; spin: string; dim: string; sep: string
   tool: string; main: string; ok: string; err: string
   palette: string[]
@@ -52,8 +51,6 @@ type Config = {
 }
 
 const DEFAULTS: Config = {
-  user: '255;255;255',
-  userBg: '68;78;104',   // #444E68，比終端機底色亮一截、帶一點藍，掃過對話時一眼看得到
   prefix: '204;113;120', spin: '189;237;224', dim: '124;135;156', sep: '76;86;106',
   tool: '155;166;190', main: '220;223;228', ok: '140;173;145', err: '203;115;115',
   palette: ['237;194;196', '164;190;243', '199;217;183', '155;194;200', '190;183;164'],
@@ -82,7 +79,6 @@ function parseConfig(src: string): Config {
   const n = (k: string, d: number) => (scalars[k] !== undefined && /^\d+$/.test(scalars[k]!) ? Number(scalars[k]) : d)
   const a = (k: string, d: string[]) => arrays[k] ?? d
   return {
-    user: s('C_USER', DEFAULTS.user), userBg: s('C_USER_BG', DEFAULTS.userBg),
     prefix: s('C_PREFIX', DEFAULTS.prefix), spin: s('C_SPIN', DEFAULTS.spin),
     dim: s('C_DIM', DEFAULTS.dim), sep: s('C_SEP', DEFAULTS.sep),
     tool: s('C_TOOL', DEFAULTS.tool), main: s('C_MAIN', DEFAULTS.main),
@@ -579,26 +575,6 @@ export const register: Register = on => {
     if (e.props.isExpanded === true || e.props.waitingFor !== undefined) return next(e)
     const { Box } = $.ui.resolve(e)
     return <Box display="none" />
-  })
-
-  // ---- 對話裡你打的提問：換成較顯眼的顏色 ----
-  // CC 沒有只改顏色的選項，只能整列自己畫（❯ + 文字）。只接手從輸入框打的
-  // 一般提問；斜線指令、! 指令、背景通知、其他代理的訊息都照 CC 原本的畫法。
-  on('ui.render', { component: 'UserMessage' }, async ($, e, next) => {
-    const text = e.props.text
-    if (e.props.origin.kind !== 'composer' || /^\s*[/!]/.test(text) || text.trim() === '') return next(e)
-    const cfg = await loadConfig($)
-    // 顏色可寫 "R;G;B" 或主題色鍵。整列鋪一塊底色，與 CC 原本的反白一樣。
-    const paint = (v: string) => (v.includes(';') ? hex(v) : v)
-    const color = paint(cfg.user)
-    const bg = paint(cfg.userBg)
-    const { Box, Text } = $.ui.resolve(e)
-    return (
-      <Box flexDirection="row" backgroundColor={bg} paddingRight={1}>
-        <Box flexShrink={0}><Text color={hex(cfg.prefix)} backgroundColor={bg} bold>❯ </Text></Box>
-        <Box flexShrink={1} flexGrow={1}><Text color={color} backgroundColor={bg} bold wrap="wrap">{text}</Text></Box>
-      </Box>
-    )
   })
 
   // ---- 繪製 ----
