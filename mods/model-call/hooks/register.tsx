@@ -534,6 +534,30 @@ let lastWrite = 0
 let isDirty = false
 let writing: Promise<void> = Promise.resolve()
 
+// ============================================================
+// 被 settings hook 擋下的提問（見 prompt.submit 的說明）
+// ============================================================
+// block 比 prompt.submit 早到時，多久之內的都算同一次提問
+const BLOCK_WINDOW_MS = 3000
+let blockedAt = 0
+// prompt.submit 開新一輪之前的樣子；turn.start 到了就清掉
+let beforeSubmit: { turn: Turn | null } | null = null
+
+// 擋下有兩種寫法：decision:"block"（block）與 continue:false（preventContinuation）。
+// 後者輸入框會清空，/code 就是用這種。
+async function onPromptBlock<R extends { block?: string; preventContinuation?: true }>($: EngineInterface, r: R): Promise<R> {
+  if (r.block === undefined && r.preventContinuation !== true) return r
+  if (beforeSubmit !== null) {
+    const { turn } = beforeSubmit
+    beforeSubmit = null
+    await update($, turnAtom, () => turn)
+    void publish($, true)
+  } else {
+    blockedAt = Date.now()
+  }
+  return r
+}
+
 async function publish($: EngineInterface, force = false): Promise<void> {
   const now = Date.now()
   if (!force && now - lastWrite < VIEW_THROTTLE_MS) { isDirty = true; return }
@@ -609,24 +633,40 @@ export const register: Register = on => {
   })
 
   // ---- 一輪的開始：閒置時送出的提問（不是插進進行中那一輪的） ----
+  //
+  // 被 settings hook 擋下的提問（/model-call-expand、/code 這種在本機做完就
+  // block 的指令）不會有 turn.start / turn.complete。照常開一輪就會卡在
+  // 「思考中」一直讀秒，上一輪的紀錄也白白被洗掉。
+  //
+  // 擋下的消息不會出現在 prompt.submit 的結果（drop 是空的），只有 classic hook
+  // 的結果看得到，而且兩者誰先到不一定，所以兩邊都接：
+  //   block 先到 —— 記下時間，prompt.submit 看到剛被擋過就不開新的一輪
+  //   block 後到 —— 新的一輪已經開了，退回開之前的樣子
+  // turn.start 一到就代表提問真的送出去了，不必再退。
   on('prompt.submit', async ($, e, next) => {
+    const r = await next(e)
+    const isBlocked = r.drop !== undefined || Date.now() - blockedAt < BLOCK_WINDOW_MS
+    blockedAt = 0
+    if (isBlocked) return r
     // /calls 只是翻看紀錄，不算新的一輪，否則累計列與紀錄會被它洗掉。
     if (e.turnId === undefined && e.isMeta !== true && e.command?.name !== COMMAND) {
       const now = Date.now()
       const cmd = e.command?.name
       const cfg = cmd !== undefined ? await loadConfig($) : DEFAULTS
       await update($, turnAtom, prev => {
+        beforeSubmit = { turn: prev }
         const t = freshTurn(now, prev)
         if (cmd !== undefined && !excluded(cmd, cfg.ex.skill)) t.counts.skill.push(cmd)
         return t
       })
       void publish($)
     }
-    return next(e)
+    return r
   })
 
   on('turn.start', async ($, e, next) => {
     if (e.agentId === undefined) {
+      beforeSubmit = null
       const now = Date.now()
       await update($, turnAtom, t => {
         // 沒經過 prompt.submit 就開始的一輪（例如背景任務喚醒）也要有紀錄。
@@ -889,7 +929,8 @@ export const register: Register = on => {
 
   // ---- settings 裡的 hook ----
   // hook 必須寫成函式字面值（validate 的規定），共用的部分放在 countHook。
-  on('classic.UserPromptSubmit', async ($, e, next) => { await countHook($, 'UserPromptSubmit'); return next(e) })
+  on('classic.UserPromptSubmit', async ($, e, next) => { await countHook($, 'UserPromptSubmit'); return onPromptBlock($, await next(e)) })
+  on('classic.UserPromptExpansion', async ($, e, next) => onPromptBlock($, await next(e)))
   on('classic.PreToolUse', async ($, e, next) => { await countHook($, 'PreToolUse', String(e.tool)); return next(e) })
   on('classic.PostToolUse', async ($, e, next) => { await countHook($, 'PostToolUse', e.tool_name); return next(e) })
   on('classic.Stop', async ($, e, next) => { await countHook($, 'Stop'); return next(e) })
