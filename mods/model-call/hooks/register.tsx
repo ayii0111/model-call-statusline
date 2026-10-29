@@ -29,7 +29,9 @@ import type { HistItem, Turn } from '../types'
 
 const turnAtom = atom({ plugin: 'model-call', key: 'turn' } as const, null)
 
-const HIST_KEEP = 40
+// 紀錄保留的筆數（含分隔線）。狀態列只看最近一兩輪，多留是給 /calls 往回翻。
+const HIST_KEEP = 400
+const COMMAND = 'calls'
 const STREAM_THROTTLE_MS = 300
 // 寫檔的最短間隔；期間的變化留到下一次時鐘再寫。statusLine 每秒才讀一次，再密也沒用。
 const VIEW_THROTTLE_MS = 250
@@ -274,6 +276,126 @@ function tally(items: string[], c: string, dim: string): Line {
 }
 
 // ============================================================
+// 紀錄的整理與排版：狀態列與 /calls 共用
+// ============================================================
+
+// 工具那一行的耗時：思考 + 生成 + 執行。思考 = 呼叫這個工具之前的那段思考，
+// 生成 = 模型把參數寫出來的時間，執行 = 工具實際跑的時間。
+// 不到一秒的段落省略；只剩最後一段時就只寫秒數。文字回覆的最後一段叫「回覆」。
+function timeTail(think: number, gen: number, exec: string, label = '執行'): string {
+  const pre = [think >= 1000 ? `思考 ${fmt(think)}` : '', gen >= 1000 ? `生成 ${fmt(gen)}` : ''].filter(s => s !== '')
+  return pre.length === 0 ? exec : [...pre, `${label} ${exec}`].join(' + ')
+}
+
+// 共用排版：<記號> <歸屬 ▸> <工具>  <主參數>  <+增 −刪>  ·  <尾巴>
+// 主參數標成可截斷，吃掉剩下的寬度（印的那一方處理）；INFLIGHT_MAXLEN 的上限在這裡先套。
+function rowOf(C: Config) {
+  return (mark: string, markC: string, attr: string, name: string, param: string, tail: string,
+          diff?: { add?: number; del?: number }, count = 1): Line => {
+    const a = attr.includes(':') ? attr.split(':').pop() ?? attr : attr
+    const times = count > 1 ? `×${count}` : ''
+    const hasDiff = diff?.add !== undefined || diff?.del !== undefined
+    const m = C.maxlen > 0 ? truncw(param, C.maxlen) : param
+    const out: Line = [[mark, markC], [' ', C.dim]]
+    if (a) out.push([a, C.dim], [' ▸ ', C.sep])
+    out.push([toolLabel(name), C.tool])
+    if (times) out.push([times, C.dim])
+    if (m) out.push(['  ', C.dim], [m, C.main, 1])
+    if (hasDiff) out.push(['  ', C.dim], [`+${diff?.add ?? 0}`, C.ok], [' ', C.dim], [`−${diff?.del ?? 0}`, C.err])
+    if (tail) out.push(['  ·  ', C.sep], [tail, C.dim])
+    return out
+  }
+}
+
+type Item = Exclude<HistItem, { kind: 'divider' }>
+type Merged = Item & { count: number; think: number }
+
+// 依分隔線切成一輪一輪，舊的在前；at = 這一輪開始的時間（分隔線的時間）。
+function splitTurns(hist: HistItem[]): { at: number; items: Item[] }[] {
+  const all = [...hist].sort((x, y) => x.at - y.at)
+  const turns: { at: number; items: Item[] }[] = [{ at: all[0]?.at ?? 0, items: [] }]
+  for (const h of all) {
+    if (h.kind === 'divider') turns.push({ at: h.at, items: [] })
+    else turns[turns.length - 1]!.items.push(h)
+  }
+  return turns
+}
+
+// 思考後面接著工具或文字回覆：思考的秒數併進下一行（思考 + 生成 + 執行、
+// 思考 + 回覆），不另佔一列。後面什麼都沒接的思考（被中斷等）才單獨成 ✻ 一列。
+// 沒接在思考後面的文字回覆不畫：它不是調用，只是順口說明。
+// 最後一段思考若還在等它的工具或回覆結束（isPending），先交給當前列帶著，
+// 結束時當前列原地變成紀錄，秒數一路跟著，不會先冒出 ✻ 再縮掉。
+//
+// 同一輪裡對同一個檔案的 Edit / Write 再合併成一行：次數、增刪行數、耗時加總。
+// 一行一行列出來只看得出「一直在改同一個檔」，合成一行反而有代表性。
+// 合併只在同一輪之內，不跨輪。
+function foldMerge(segs: Item[][], isPending: boolean): { merged: Merged[]; pendingThink: number } {
+  let pendingThink = 0
+  const folded = segs.map((seg, si) => {
+    const out: Merged[] = []
+    let carry: Extract<HistItem, { kind: 'think' }> | null = null
+    for (const h of seg) {
+      if (h.kind === 'think') {
+        if (carry) out.push({ ...carry, count: 1, think: 0 })
+        carry = h
+        continue
+      }
+      if (h.kind !== 'reply' || carry) out.push({ ...h, count: 1, think: carry?.ms ?? 0 })
+      carry = null
+    }
+    if (carry) {
+      if (isPending && si === segs.length - 1) pendingThink = carry.ms
+      else out.push({ ...carry, count: 1, think: 0 })
+    }
+    return out
+  })
+
+  const merged: Merged[] = []
+  for (const seg of folded) {
+    const byFile = new Map<string, Merged>()
+    for (const h of seg) {
+      if (h.kind === 'tool' && DIFF_TOOLS.includes(h.name) && h.param !== '') {
+        const key = `${h.name}\u0000${h.param}`
+        const m = byFile.get(key)
+        if (m && m.kind === 'tool') {
+          m.count += 1
+          m.add = (m.add ?? 0) + (h.add ?? 0)
+          m.del = (m.del ?? 0) + (h.del ?? 0)
+          m.ms += h.ms
+          m.genMs += h.genMs
+          m.think += h.think
+          m.isError = m.isError || h.isError
+          m.at = h.at   // 排在最後一次修改的位置
+          continue
+        }
+        byFile.set(key, h)
+      }
+      merged.push(h)
+    }
+  }
+  merged.sort((x, y) => x.at - y.at)
+  return { merged, pendingThink }
+}
+
+// 一筆紀錄 → 一列。圖示一律是單寬符號，貼齊左緣，與累計列的 ⏵⏵ 同一欄。
+function recordLine(h: Merged, C: Config): Line {
+  const row = rowOf(C)
+  // 💭 是雙寬 emoji，與 ✔ ● 對不齊，思考改用單寬的 ✻（CC 自己的思考動畫也是它）。
+  if (h.kind === 'think') return [['✻', C.spin], [' ', C.dim], ['思考', C.tool], ['  ·  ', C.sep], [fmt(h.ms), C.dim]]
+  // 回覆不是調用，不用 ✔；✎（寫字）與 ✔ ✻ 同屬單寬的 Dingbats 符號，欄位對得齊。
+  if (h.kind === 'reply') return row('✎', C.tool, '', '回覆', `${kchars(h.chars)} 字`, timeTail(h.think, 0, fmt(h.ms), '回覆'))
+  return row(h.isError ? '✘' : '✔', h.isError ? C.err : C.ok, h.attr, h.name, h.param,
+             timeTail(h.think, h.genMs, fmt(h.ms)), { add: h.add, del: h.del }, h.count)
+}
+
+// 一列 → 純文字，主參數依寬度截斷（與 model-call-view.sh 的做法相同）。
+function plainLine(l: Line, cols: number): string {
+  const fixed = l.filter(s => s[2] !== 1).reduce((w, s) => w + dwidth(s[0]), 0)
+  return l.map(s => (s[2] === 1 ? truncw(s[0], cols - fixed) : s[0])).join('')
+}
+
+// ============================================================
 // 組出要顯示的各列
 // ============================================================
 function buildLines(t: Turn | null, cfg: Config, isExpanded: boolean, now: number): Line[] {
@@ -300,37 +422,14 @@ function buildLines(t: Turn | null, cfg: Config, isExpanded: boolean, now: numbe
   lines.push(line1)
   if (t === null) return lines
 
-  // 共用排版：<記號> <歸屬 ▸> <工具>  <主參數>  <+增 −刪>  ·  <尾巴>
-  // 主參數標成可截斷，吃掉剩下的寬度（腳本處理）；INFLIGHT_MAXLEN 的上限在這裡先套。
-  const row = (mark: string, markC: string, attr: string, name: string, param: string, tail: string,
-               diff?: { add?: number; del?: number }, count = 1): Line => {
-    const a = attr.includes(':') ? attr.split(':').pop() ?? attr : attr
-    const times = count > 1 ? `×${count}` : ''
-    const hasDiff = diff?.add !== undefined || diff?.del !== undefined
-    const m = cfg.maxlen > 0 ? truncw(param, cfg.maxlen) : param
-    const out: Line = [[mark, markC], [' ', C.dim]]
-    if (a) out.push([a, C.dim], [' ▸ ', C.sep])
-    out.push([toolLabel(name), C.tool])
-    if (times) out.push([times, C.dim])
-    if (m) out.push(['  ', C.dim], [m, C.main, 1])
-    if (hasDiff) out.push(['  ', C.dim], [`+${diff?.add ?? 0}`, C.ok], [' ', C.dim], [`−${diff?.del ?? 0}`, C.err])
-    if (tail) out.push(['  ·  ', C.sep], [tail, C.dim])
-    return out
-  }
+  const row = rowOf(cfg)
   // 進行中那一列（工具、思考都一樣）用一個閃爍的點，每秒亮暗交替，
   // 結束時原地換成紀錄的圖示：工具 ● → ✔ / ✘，思考 ● → ✻。
   // 紀錄列的圖示一律是單寬符號，貼齊左緣，與累計列的 ⏵⏵ 同一欄；● 與 ✔ 也在同一欄。
   const LIVE = Math.floor(now / 1000) % 2 === 0 ? '●' : ' '
   const phaseRow = (label: string, since: number): Line =>
     [[LIVE, C.spin], [' ', C.dim], [label, C.dim], ['  ·  ', C.sep], [fmt(now - since), C.dim]]
-  // 工具那一行的耗時：思考 + 生成 + 執行。思考 = 呼叫這個工具之前的那段思考，
-  // 生成 = 模型把參數寫出來的時間，執行 = 工具實際跑的時間。
-  // 不到一秒的段落省略；只剩最後一段時就只寫秒數。文字回覆的最後一段叫「回覆」。
-  const timeTail = (think: number, gen: number, exec: string, label = '執行') => {
-    const pre = [think >= 1000 ? `思考 ${fmt(think)}` : '', gen >= 1000 ? `生成 ${fmt(gen)}` : ''].filter(s => s !== '')
-    return pre.length === 0 ? exec : [...pre, `${label} ${exec}`].join(' + ')
-  }
-  // 還在等工具跑完的那段思考，由當前列帶著（見歷史段的說明）。
+  // 還在等工具跑完的那段思考，由當前列帶著（見 foldMerge 的說明）。
   let pendingThink = 0
 
   // ---- 歷史：展開時 histLines 筆，收合時最近 1 筆；舊的在上、新的在下 ----
@@ -340,86 +439,20 @@ function buildLines(t: Turn | null, cfg: Config, isExpanded: boolean, now: numbe
     //   進行中：上一輪的先留著，這一輪的接在下面長；等這一輪停止才清掉上一輪。
     // 不在送出提問、或這一輪第一筆紀錄出現時就整批換掉，切換只發生在
     // 回覆停止這個本來就預期畫面會變的時間點。
-    const all = [...t.hist].sort((x, y) => x.at - y.at)
-    const segs: Exclude<HistItem, { kind: 'divider' }>[][] = [[]]
-    for (const h of all) {
-      if (h.kind === 'divider') segs.push([])
-      else segs[segs.length - 1]!.push(h)
-    }
+    const segs = splitTurns(t.hist).map(s => s.items)
     const cur = segs[segs.length - 1] ?? []
     const prev = [...segs.slice(0, -1)].reverse().find(s => s.length > 0) ?? []
     const shownSegs = isRunning ? [prev, cur] : [[...segs].reverse().find(s => s.length > 0) ?? []]
-
-    // 思考後面接著工具或文字回覆：思考的秒數併進下一行（思考 + 生成 + 執行、
-    // 思考 + 回覆），不另佔一列。後面什麼都沒接的思考（被中斷等）才單獨成 ✻ 一列。
-    // 沒接在思考後面的文字回覆不畫：它不是調用，只是順口說明。
-    // 這一輪最後一段思考若還在等它的工具或回覆結束，先交給當前列帶著（pendingThink），
-    // 結束時當前列原地變成紀錄，秒數一路跟著，不會先冒出 ✻ 再縮掉。
-    type Merged = Exclude<HistItem, { kind: 'divider' }> & { count: number; think: number }
     const hasLiveNext = t.running[0] !== undefined || t.live?.phase === 'tool' || t.live?.phase === 'text'
-    const folded = shownSegs.map((seg, si) => {
-      const out: Merged[] = []
-      let carry: Extract<HistItem, { kind: 'think' }> | null = null
-      for (const h of seg) {
-        if (h.kind === 'think') {
-          if (carry) out.push({ ...carry, count: 1, think: 0 })
-          carry = h
-          continue
-        }
-        if (h.kind !== 'reply' || carry) out.push({ ...h, count: 1, think: carry?.ms ?? 0 })
-        carry = null
-      }
-      if (carry) {
-        if (isRunning && si === shownSegs.length - 1 && hasLiveNext) pendingThink = carry.ms
-        else out.push({ ...carry, count: 1, think: 0 })
-      }
-      return out
-    })
-
-    // 同一輪裡對同一個檔案的 Edit / Write 合併成一行：次數、增刪行數、耗時加總。
-    // 一行一行列出來只看得出「一直在改同一個檔」，合成一行反而有代表性。
-    // 合併只在同一輪之內，不跨輪。
-    const merged: Merged[] = []
-    for (const seg of folded) {
-      const byFile = new Map<string, Merged>()
-      for (const h of seg) {
-        if (h.kind === 'tool' && DIFF_TOOLS.includes(h.name) && h.param !== '') {
-          const key = `${h.name}\u0000${h.param}`
-          const m = byFile.get(key)
-          if (m && m.kind === 'tool') {
-            m.count += 1
-            m.add = (m.add ?? 0) + (h.add ?? 0)
-            m.del = (m.del ?? 0) + (h.del ?? 0)
-            m.ms += h.ms
-            m.genMs += h.genMs
-            m.think += h.think
-            m.isError = m.isError || h.isError
-            m.at = h.at   // 排在最後一次修改的位置
-            continue
-          }
-          byFile.set(key, h)
-        }
-        merged.push(h)
-      }
-    }
+    const r = foldMerge(shownSegs, isRunning && hasLiveNext)
+    pendingThink = r.pendingThink
+    const merged = r.merged
 
     // 收合只留一筆：優先留最近一次真的調用的工具。最後一筆多半是收尾的回覆，
     // 只留它看不出這一輪做了什麼；整輪都沒有工具時才退回最後一筆。
-    merged.sort((x, y) => x.at - y.at)
     const lastTool = [...merged].reverse().find(h => h.kind === 'tool')
     const picked = isExpanded ? merged.slice(-cfg.histLines) : lastTool ? [lastTool] : merged.slice(-1)
-    for (const h of picked) {
-      if (h.kind === 'think') {
-        // 💭 是雙寬 emoji，與 ✔ ● 對不齊，紀錄列改用單寬的 ✻（CC 自己的思考動畫也是它）。
-        lines.push([['✻', C.spin], [' ', C.dim], ['思考', C.tool], ['  ·  ', C.sep], [fmt(h.ms), C.dim]])
-      } else if (h.kind === 'reply') {
-        // 回覆不是調用，不用 ✔；✎（寫字）與 ✔ ✻ 同屬單寬的 Dingbats 符號，欄位對得齊。
-        lines.push(row('✎', C.tool, '', '回覆',`${kchars(h.chars)} 字`, timeTail(h.think, 0, fmt(h.ms), '回覆')))
-      } else {
-        lines.push(row(h.isError ? '✘' : '✔', h.isError ? C.err : C.ok, h.attr, h.name, h.param,
-                       timeTail(h.think, h.genMs, fmt(h.ms)), { add: h.add, del: h.del }, h.count))
-      }
-    }
+    for (const h of picked) lines.push(recordLine(h, cfg))
   }
 
   // ---- 當前：接在紀錄下方 ----
@@ -534,12 +567,51 @@ export const register: Register = on => {
       })().catch(() => {})
     })
     void publish($, true)
+    await $.command.register({
+      name: COMMAND,
+      description: '列出最近幾輪對話的工具調用紀錄（預設 1 輪；all = 全部）',
+      argumentHint: '[輪數|all]',
+    }).catch(() => {})
     return next(e)
+  })
+
+  // ---- /calls [N|all]：把最近 N 輪的紀錄印在對話裡 ----
+  on('command.run', { command: COMMAND }, async ($, e) => {
+    const arg = e.args.trim()
+    const want = arg === '' ? 1 : arg === 'all' ? Infinity : /^\d+$/.test(arg) ? Number(arg) : NaN
+    if (!(want >= 1)) return { text: `用法：/${COMMAND} [輪數|all]，例如 /${COMMAND} 3` }
+
+    const t = await read($, turnAtom)
+    const cfg = await loadConfig($)
+    const turns = splitTurns(t?.hist ?? []).filter(x => x.items.length > 0)
+    if (turns.length === 0) return { text: '這個 session 還沒有調用紀錄（resume 或重開後，之前的紀錄不會保留）。' }
+
+    const shown = turns.slice(-Math.min(want, turns.length))
+    const cols = Math.max(40, e.presentation.columns - 4)
+    const pad = (n: number) => String(n).padStart(2, '0')
+    const when = (ms: number) => {
+      const d = new Date(ms)
+      return `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+    }
+    const out: string[] = []
+    const note = want > turns.length && want !== Infinity ? `（只有 ${turns.length} 輪）` : ''
+    out.push(`最近 ${shown.length} 輪的調用紀錄${note}，舊的在上`)
+    shown.forEach((turn, i) => {
+      const k = turns.length - shown.length + i + 1
+      out.push('', `── 第 ${k} 輪 · ${when(turn.at)} ──`)
+      const tools = turn.items.flatMap(h => (h.kind === 'tool' ? [toolLabel(h.name)] : []))
+      if (tools.length > 0) out.push(`🔧 ${plainLine(tally(tools, cfg.dim, cfg.dim), cols)}`)
+      const { merged } = foldMerge([turn.items], false)
+      if (merged.length === 0) out.push('（沒有工具調用）')
+      for (const h of merged) out.push(plainLine(recordLine(h, cfg), cols))
+    })
+    return { text: out.join('\n') }
   })
 
   // ---- 一輪的開始：閒置時送出的提問（不是插進進行中那一輪的） ----
   on('prompt.submit', async ($, e, next) => {
-    if (e.turnId === undefined && e.isMeta !== true) {
+    // /calls 只是翻看紀錄，不算新的一輪，否則累計列與紀錄會被它洗掉。
+    if (e.turnId === undefined && e.isMeta !== true && e.command?.name !== COMMAND) {
       const now = Date.now()
       const cmd = e.command?.name
       const cfg = cmd !== undefined ? await loadConfig($) : DEFAULTS
