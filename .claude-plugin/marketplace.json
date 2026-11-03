@@ -1,0 +1,28 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "model-call-statusline",
+  "description": "狀態列顯示本輪調用的工具、skill、MCP、subagent、hook 與即時串流狀態（mod 版）",
+  "owner": {
+    "name": "ayii"
+  },
+  "plugins": [
+    {
+      "name": "model-call",
+      "description": "聽 CC 事件組出狀態列內容，並提供 /calls 往回翻看紀錄",
+      "author": {
+        "name": "ayii"
+      },
+      "category": "productivity",
+      "source": "./mods/model-call"
+    },
+    {
+      "name": "stream-tap",
+      "description": "旁聽模型串流，把即時狀態寫給 model-call 讀",
+      "author": {
+        "name": "ayii"
+      },
+      "category": "productivity",
+      "source": "./mods/stream-tap"
+    }
+  ]
+}

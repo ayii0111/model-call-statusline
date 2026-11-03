@@ -88,27 +88,37 @@ MCP 這裡刻意把主次對調（工具欄顯示 server、主參數顯示 tool 
 ## 安裝
 
 ```bash
-git clone https://github.com/ayii0111/statusline-model-call
-cd statusline-model-call
+git clone https://github.com/ayii0111/model-call-statusline
+cd model-call-statusline
 ./install.sh
 ```
 
 或
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ayii0111/statusline-model-call/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/ayii0111/model-call-statusline/main/install.sh | bash
 ```
 
-需要 `jq`。安裝後重啟 CC 套用。
+需要 `jq` 與 `claude` CLI。安裝後重啟 CC 套用。
 
-install.sh 會把腳本放到 `~/.claude/statusline-model-call/model-call.sh`，
-接著依 `settings.json` 的現況分兩種形態接管 `statusLine`
+本工具分兩部分，install.sh 一次裝好：
+
+1. **mod**（`mods/model-call`、`mods/stream-tap`）—— 在 CC 程序內聽事件，把狀態列內容寫成
+   `~/.claude/statusline-model-call/view/<session_id>.json`。install.sh 會把本 repo 註冊為
+   marketplace `model-call-statusline`，再以 user scope 安裝兩個 plugin。
+   從 clone 下來的目錄執行時，marketplace 指向該目錄；用 curl 安裝時指向 GitHub。
+   不使用 `CLAUDE_CODE_PLUGIN_DIRS`（它會讓專案內 session 的 auto-mode 擋下 Edit）。
+2. **statusLine 腳本** —— 放到 `~/.claude/statusline-model-call/model-call-view.sh`，只負責讀 view 檔印出來。
+
+> plugin 安裝的是快取副本。改了 `mods/` 的程式碼後要重跑 install.sh（或 `claude plugin update model-call@model-call-statusline`）再重啟 CC 才會生效。
+
+statusLine 依 `settings.json` 的現況分兩種形態接管
 （兩種都會先備份為 `settings.json.bak-statusline-model-call`）：
 
 **A. 原本沒有 statusLine** —— `command` 直接指向本工具：
 
 ```json
-"statusLine": { "type": "command", "command": "bash \"~/.claude/statusline-model-call/model-call.sh\"", "refreshInterval": 1 }
+"statusLine": { "type": "command", "command": "bash \"~/.claude/statusline-model-call/model-call-view.sh\"", "refreshInterval": 1 }
 ```
 
 **B. 已有其他工具佔用 statusLine** —— 建立統一入口 `~/.claude/statusline-wrapper.sh`，
@@ -122,11 +132,12 @@ run() { printf '%s' "$input" | eval "$1"; }
 run 'bash "/path/to/your-original-statusline.sh"'
 
 # >>> statusline-model-call >>>
-run 'bash "/Users/you/.claude/statusline-model-call/model-call.sh"'
+run 'bash "/Users/you/.claude/statusline-model-call/model-call-view.sh"'
 # <<< statusline-model-call <<<
 ```
 
-重跑 install.sh 即為更新，兩種形態都可重入，不會重複寫入。
+重跑 install.sh 即為更新（mod 與腳本都會更新），兩種形態都可重入，不會重複寫入；
+舊版（解析 transcript）留下的區塊也會被換成新版。
 
 ## 移除
 
@@ -134,7 +145,7 @@ run 'bash "/Users/you/.claude/statusline-model-call/model-call.sh"'
 ./uninstall.sh
 ```
 
-對應安裝時的兩種形態：
+先解除安裝兩個 mod 並移除 marketplace，再依 statusLine 的兩種形態處理：
 
 - **形態 A** —— 刪除腳本，並移除 `settings.json` 的 `statusLine` 欄位。
 - **形態 B** —— **只**從入口檔裡刪掉本工具的 marker 區塊，入口檔本身與其他工具原封不動，

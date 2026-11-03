@@ -1,20 +1,23 @@
 #!/usr/bin/env bash
 # statusline-model-call 移除腳本
 #
-# 對應安裝時的兩種形態：
-#   A. command 直接指向本工具 → 刪腳本，並移除 statusLine 欄位
-#   B. command 指向統一入口   → 只從入口檔裡刪掉本工具的 marker 區塊，
-#      入口檔與其他工具原封不動
+# 對應安裝時的兩部分：
+#   1. mod：解除安裝兩個 plugin，並移除本 repo 的 marketplace
+#   2. statusLine：
+#      A. command 直接指向本工具 → 移除 statusLine 欄位
+#      B. command 指向統一入口   → 只從入口檔裡刪掉本工具的 marker 區塊，
+#         入口檔與其他工具原封不動
 #
 # 使用者自訂的 config.sh 一律保留。
 set -e
 
 NAME="statusline-model-call"
+MARKETPLACE="model-call-statusline"
+PLUGINS="model-call stream-tap"
 
 CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 SETTINGS="$CLAUDE_DIR/settings.json"
 TOOL_DIR="$CLAUDE_DIR/$NAME"
-TOOL_SH="$TOOL_DIR/model-call.sh"
 WRAPPER="$CLAUDE_DIR/statusline-wrapper.sh"
 
 BEGIN_MARK="# >>> $NAME >>>"
@@ -25,6 +28,23 @@ command -v jq >/dev/null 2>&1 || {
   exit 1
 }
 
+# ---- 1. mod ----
+if command -v claude >/dev/null 2>&1; then
+  INSTALLED=$(claude plugin list 2>/dev/null || true)
+  for p in $PLUGINS; do
+    id="$p@$MARKETPLACE"
+    if printf '%s' "$INSTALLED" | grep -qF "$id"; then
+      claude plugin uninstall "$id" >/dev/null
+      echo "· 已解除安裝 mod：$id"
+    fi
+  done
+  if claude plugin marketplace list 2>/dev/null | grep -qE "❯ $MARKETPLACE\$"; then
+    claude plugin marketplace remove "$MARKETPLACE" >/dev/null
+    echo "· 已移除 marketplace：$MARKETPLACE"
+  fi
+fi
+
+# ---- 2. statusLine ----
 PREV=""
 [ -f "$SETTINGS" ] && PREV=$(jq -r '.statusLine.command // empty' "$SETTINGS")
 
@@ -47,7 +67,7 @@ case "$PREV" in
       echo "· 入口檔已無其他工具，一併移除。"
     fi
     ;;
-  *"$NAME/model-call.sh"*)
+  *"$NAME/"*)
     DROP_FIELD=1
     ;;
 esac
@@ -59,7 +79,7 @@ if [ "$DROP_FIELD" = 1 ] && [ -f "$SETTINGS" ]; then
   echo "· 已移除 settings.json 的 statusLine 欄位。"
 fi
 
-# /model-call-expand 的指令檔與 hook 一併撤掉（hook 只認 matcher=="model-call-expand" 那一筆）
+# ---- 3. /model-call-expand 的指令檔與 hook（hook 只認 matcher=="model-call-expand" 那一筆）----
 rm -f "$CLAUDE_DIR/commands/model-call-expand.md"
 if [ -f "$SETTINGS" ]; then
   TMP=$(mktemp)
@@ -73,8 +93,10 @@ if [ -f "$SETTINGS" ]; then
   echo "· 已移除 /model-call-expand 指令與其 hook。"
 fi
 
-# config.sh 是使用者自己的配色覆寫，保留不刪；目錄空了才移除。
-rm -f "$TOOL_SH" "$TOOL_DIR/fold.sh" "$TOOL_DIR/model-call-expand-hook.sh"
+# ---- 4. 腳本與 mod 寫的狀態檔；config.sh 是使用者自己的，保留不刪 ----
+rm -f "$TOOL_DIR/model-call-view.sh" "$TOOL_DIR/model-call.sh" "$TOOL_DIR/fold.sh" \
+      "$TOOL_DIR/model-call-expand-hook.sh" "$TOOL_DIR/fold"
+rm -rf "$TOOL_DIR/view" "$TOOL_DIR/live"
 if rmdir "$TOOL_DIR" 2>/dev/null; then
   echo "· 已移除 $TOOL_DIR"
 elif [ -d "$TOOL_DIR" ]; then
