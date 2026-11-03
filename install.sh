@@ -58,9 +58,34 @@ fetch() {
 }
 
 # ---- 1. mod：註冊 marketplace 並安裝兩個 plugin ----
-if [ "$LOCAL" = 1 ]; then MKT_SRC="$REPO_DIR"; else MKT_SRC="$GITHUB_REPO"; fi
+# 本機安裝不直接註冊 repo 目錄：CC 對資料夾型 marketplace 是即時讀取，
+# repo 一搬家或刪掉，mod 就 failed to load、重跑安裝也會 ENOENT。
+# 所以先把 marketplace 快照到 ~/.claude 底下的固定位置，再註冊那份 —— 裝好後與 repo 無關。
+# curl | bash 的情境直接註冊 GitHub repo，本來就不依賴本機路徑。
+if [ "$LOCAL" = 1 ]; then
+  MKT_SRC="$TOOL_DIR/marketplace"
+  rm -rf "$MKT_SRC"
+  mkdir -p "$MKT_SRC"
+  cp -R "$REPO_DIR/.claude-plugin" "$REPO_DIR/mods" "$MKT_SRC/"
+  rm -rf "$MKT_SRC"/mods/*/.claude-plugin/types   # 引擎自動產生的型別檔，不必帶
+  echo "· 已複製 marketplace 快照：$MKT_SRC"
+else
+  MKT_SRC="$GITHUB_REPO"
+fi
 
-if claude plugin marketplace list 2>/dev/null | grep -qE "❯ $MARKETPLACE\$"; then
+# 已註冊但來源不是這次要的（例如舊 repo 路徑已失效、或本機/GitHub 互換）→ 移除重來
+REG=$(claude plugin marketplace list --json 2>/dev/null \
+  | jq -r --arg n "$MARKETPLACE" '.[] | select(.name == $n) | (.path // .repo // .url // "?")' || true)
+if [ -n "$REG" ] && [ "$REG" != "$MKT_SRC" ]; then
+  for p in $PLUGINS; do
+    claude plugin uninstall "$p@$MARKETPLACE" >/dev/null 2>&1 || true
+  done
+  claude plugin marketplace remove "$MARKETPLACE" >/dev/null 2>&1 || true
+  echo "· 舊 marketplace 來源不符（${REG}），已移除重新註冊"
+  REG=""
+fi
+
+if [ -n "$REG" ]; then
   claude plugin marketplace update "$MARKETPLACE" >/dev/null
   echo "· marketplace 已存在，已更新：$MARKETPLACE"
 else

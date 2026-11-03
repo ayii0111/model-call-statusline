@@ -106,11 +106,14 @@ curl -fsSL https://raw.githubusercontent.com/ayii0111/model-call-statusline/main
 1. **mod**（`mods/model-call`、`mods/stream-tap`）—— 在 CC 程序內聽事件，把狀態列內容寫成
    `~/.claude/statusline-model-call/view/<session_id>.json`。install.sh 會把本 repo 註冊為
    marketplace `model-call-statusline`，再以 user scope 安裝兩個 plugin。
-   從 clone 下來的目錄執行時，marketplace 指向該目錄；用 curl 安裝時指向 GitHub。
+   從 clone 下來的目錄執行時，會先把 marketplace（`.claude-plugin/` + `mods/`）快照到
+   `~/.claude/statusline-model-call/marketplace/` 再註冊那份；用 curl 安裝時指向 GitHub。
+   裝好後與 repo 目錄無關 —— repo 搬家、改名或刪掉都不影響運作。
+   若已註冊的 marketplace 來源與這次不同（例如舊版指向已失效的 repo 路徑），會自動移除重新註冊。
    不使用 `CLAUDE_CODE_PLUGIN_DIRS`（它會讓專案內 session 的 auto-mode 擋下 Edit）。
 2. **statusLine 腳本** —— 放到 `~/.claude/statusline-model-call/model-call-view.sh`，只負責讀 view 檔印出來。
 
-> plugin 安裝的是快取副本。改了 `mods/` 的程式碼後要重跑 install.sh（或 `claude plugin update model-call@model-call-statusline`）再重啟 CC 才會生效。
+> 運作的是快照，不是 repo。改了 `mods/` 的程式碼後要重跑 install.sh 再重啟 CC 才會生效。
 
 statusLine 依 `settings.json` 的現況分兩種形態接管
 （兩種都會先備份為 `settings.json.bak-statusline-model-call`）：
