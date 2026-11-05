@@ -3,7 +3,7 @@
 #
 # 由兩部分組成，缺一不可：
 #   1. mod（model-call、stream-tap）：在 CC 程序內聽事件，把狀態列內容寫成 view 檔。
-#      走 CC 正規的 plugin 途徑 —— 註冊本 repo 為 marketplace，再安裝兩個 plugin。
+#      走 CC 正規的 plugin 途徑 —— 從 plugins-hybrid 市場安裝兩個 plugin。
 #      不用 CLAUDE_CODE_PLUGIN_DIRS：它會讓專案內 session 的 auto-mode 擋下 Edit。
 #   2. statusLine 腳本（model-call-view.sh）：讀 view 檔印出來。
 #      statusLine 屬於 settings.json 層級，plugin 管不到，所以照舊由本腳本接上：
@@ -14,7 +14,8 @@
 set -e
 
 NAME="statusline-model-call"
-MARKETPLACE="model-call-statusline"
+MARKETPLACE="plugins-hybrid"
+OLD_MARKETPLACE="model-call-statusline"   # 舊版自帶的市場，遷移時清掉
 GITHUB_REPO="ayii0111/model-call-statusline"
 PLUGINS="model-call stream-tap"
 RAW_BASE="https://raw.githubusercontent.com/$GITHUB_REPO/main/statusline"
@@ -46,7 +47,7 @@ squote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 REPO_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
 SRC_DIR="$REPO_DIR/statusline"
 LOCAL=0
-[ -f "$REPO_DIR/.claude-plugin/marketplace.json" ] && LOCAL=1
+[ -f "$SRC_DIR/model-call-view.sh" ] && LOCAL=1
 
 # fetch <檔名> <目的地>：從本機 statusline/ 複製，或從 GitHub 下載
 fetch() {
@@ -57,40 +58,27 @@ fetch() {
   fi
 }
 
-# ---- 1. mod：註冊 marketplace 並安裝兩個 plugin ----
-# 本機安裝不直接註冊 repo 目錄：CC 對資料夾型 marketplace 是即時讀取，
-# repo 一搬家或刪掉，mod 就 failed to load、重跑安裝也會 ENOENT。
-# 所以先把 marketplace 快照到 ~/.claude 底下的固定位置，再註冊那份 —— 裝好後與 repo 無關。
-# curl | bash 的情境直接註冊 GitHub repo，本來就不依賴本機路徑。
-if [ "$LOCAL" = 1 ]; then
-  MKT_SRC="$TOOL_DIR/marketplace"
-  rm -rf "$MKT_SRC"
-  mkdir -p "$MKT_SRC"
-  cp -R "$REPO_DIR/.claude-plugin" "$REPO_DIR/mods" "$MKT_SRC/"
-  rm -rf "$MKT_SRC"/mods/*/.claude-plugin/types   # 引擎自動產生的型別檔，不必帶
-  echo "· 已複製 marketplace 快照：$MKT_SRC"
-else
-  MKT_SRC="$GITHUB_REPO"
+# ---- 1. mod：從 plugins-hybrid 市場安裝兩個 plugin ----
+# plugin 由市場從 GitHub 取得並複製到 ~/.claude/plugins/cache，不依賴本機 repo 路徑。
+# 由 plugins-hybrid 的 install-all.sh 呼叫時，市場已註冊好，略過
+if [ -z "${PLUGINS_HYBRID_MARKET_READY:-}" ]; then
+  if claude plugin marketplace list 2>/dev/null | grep -qE "❯ ${MARKETPLACE}\$"; then
+    claude plugin marketplace update "$MARKETPLACE" >/dev/null
+    echo "· 已更新 marketplace：$MARKETPLACE"
+  else
+    claude plugin marketplace add "ayii0111/$MARKETPLACE" >/dev/null
+    echo "· 已註冊 marketplace：$MARKETPLACE"
+  fi
 fi
 
-# 已註冊但來源不是這次要的（例如舊 repo 路徑已失效、或本機/GitHub 互換）→ 移除重來
-REG=$(claude plugin marketplace list --json 2>/dev/null \
-  | jq -r --arg n "$MARKETPLACE" '.[] | select(.name == $n) | (.path // .repo // .url // "?")' || true)
-if [ -n "$REG" ] && [ "$REG" != "$MKT_SRC" ]; then
+# 遷移：清掉舊版自帶市場（含 ~/.claude 底下的快照）的安裝，避免 mod 重複載入
+if claude plugin marketplace list 2>/dev/null | grep -qE "❯ ${OLD_MARKETPLACE}\$"; then
   for p in $PLUGINS; do
-    claude plugin uninstall "$p@$MARKETPLACE" >/dev/null 2>&1 || true
+    claude plugin uninstall "$p@$OLD_MARKETPLACE" >/dev/null 2>&1 || true
   done
-  claude plugin marketplace remove "$MARKETPLACE" >/dev/null 2>&1 || true
-  echo "· 舊 marketplace 來源不符（${REG}），已移除重新註冊"
-  REG=""
-fi
-
-if [ -n "$REG" ]; then
-  claude plugin marketplace update "$MARKETPLACE" >/dev/null
-  echo "· marketplace 已存在，已更新：$MARKETPLACE"
-else
-  claude plugin marketplace add "$MKT_SRC" >/dev/null
-  echo "· 已註冊 marketplace：${MARKETPLACE}（${MKT_SRC}）"
+  claude plugin marketplace remove "$OLD_MARKETPLACE" >/dev/null 2>&1 || true
+  rm -rf "$TOOL_DIR/marketplace"
+  echo "· 已移除舊 marketplace：$OLD_MARKETPLACE"
 fi
 
 INSTALLED=$(claude plugin list 2>/dev/null || true)

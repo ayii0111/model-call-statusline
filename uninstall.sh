@@ -2,7 +2,7 @@
 # statusline-model-call 移除腳本
 #
 # 對應安裝時的兩部分：
-#   1. mod：解除安裝兩個 plugin，並移除本 repo 的 marketplace
+#   1. mod：解除安裝兩個 plugin（plugins-hybrid 市場本身保留，由市場的 uninstall-all.sh 移除）
 #   2. statusLine：
 #      A. command 直接指向本工具 → 移除 statusLine 欄位
 #      B. command 指向統一入口   → 只從入口檔裡刪掉本工具的 marker 區塊，
@@ -12,7 +12,8 @@
 set -e
 
 NAME="statusline-model-call"
-MARKETPLACE="model-call-statusline"
+MARKETPLACE="plugins-hybrid"
+OLD_MARKETPLACE="model-call-statusline"   # 舊版自帶的市場
 PLUGINS="model-call stream-tap"
 
 CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
@@ -31,16 +32,18 @@ command -v jq >/dev/null 2>&1 || {
 # ---- 1. mod ----
 if command -v claude >/dev/null 2>&1; then
   INSTALLED=$(claude plugin list 2>/dev/null || true)
-  for p in $PLUGINS; do
-    id="$p@$MARKETPLACE"
-    if printf '%s' "$INSTALLED" | grep -qF "$id"; then
-      claude plugin uninstall "$id" >/dev/null
-      echo "· 已解除安裝 mod：$id"
-    fi
+  for m in "$MARKETPLACE" "$OLD_MARKETPLACE"; do
+    for p in $PLUGINS; do
+      id="$p@$m"
+      if printf '%s' "$INSTALLED" | grep -qF "$id"; then
+        claude plugin uninstall "$id" >/dev/null
+        echo "· 已解除安裝 mod：$id"
+      fi
+    done
   done
-  if claude plugin marketplace list 2>/dev/null | grep -qE "❯ $MARKETPLACE\$"; then
-    claude plugin marketplace remove "$MARKETPLACE" >/dev/null
-    echo "· 已移除 marketplace：$MARKETPLACE"
+  if claude plugin marketplace list 2>/dev/null | grep -qE "❯ $OLD_MARKETPLACE\$"; then
+    claude plugin marketplace remove "$OLD_MARKETPLACE" >/dev/null
+    echo "· 已移除舊 marketplace：$OLD_MARKETPLACE"
   fi
 fi
 

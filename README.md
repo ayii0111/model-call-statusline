@@ -104,16 +104,16 @@ curl -fsSL https://raw.githubusercontent.com/ayii0111/model-call-statusline/main
 本工具分兩部分，install.sh 一次裝好：
 
 1. **mod**（`mods/model-call`、`mods/stream-tap`）—— 在 CC 程序內聽事件，把狀態列內容寫成
-   `~/.claude/statusline-model-call/view/<session_id>.json`。install.sh 會把本 repo 註冊為
-   marketplace `model-call-statusline`，再以 user scope 安裝兩個 plugin。
-   從 clone 下來的目錄執行時，會先把 marketplace（`.claude-plugin/` + `mods/`）快照到
-   `~/.claude/statusline-model-call/marketplace/` 再註冊那份；用 curl 安裝時指向 GitHub。
-   裝好後與 repo 目錄無關 —— repo 搬家、改名或刪掉都不影響運作。
-   若已註冊的 marketplace 來源與這次不同（例如舊版指向已失效的 repo 路徑），會自動移除重新註冊。
+   `~/.claude/statusline-model-call/view/<session_id>.json`。兩個 plugin 收錄於
+   [plugins-hybrid](https://github.com/ayii0111/plugins-hybrid) 市場（混合型），install.sh 會註冊該市場，
+   再以 user scope 安裝 `model-call@plugins-hybrid`、`stream-tap@plugins-hybrid`。
+   plugin 由市場從 GitHub 取得，裝好後與 repo 目錄無關 —— repo 搬家、改名或刪掉都不影響運作。
+   舊版自帶的 marketplace `model-call-statusline` 若還在，會自動解除並移除。
    不使用 `CLAUDE_CODE_PLUGIN_DIRS`（它會讓專案內 session 的 auto-mode 擋下 Edit）。
 2. **statusLine 腳本** —— 放到 `~/.claude/statusline-model-call/model-call-view.sh`，只負責讀 view 檔印出來。
 
-> 運作的是快照，不是 repo。改了 `mods/` 的程式碼後要重跑 install.sh 再重啟 CC 才會生效。
+> mod 取自 GitHub，改了 `mods/` 的程式碼後要先推送，再重跑 install.sh 並重啟 CC 才會生效。
+> 也可用 plugins-hybrid 市場的 `install-all.sh` 連同其他混合型專案一起安裝。
 
 statusLine 依 `settings.json` 的現況分兩種形態接管
 （兩種都會先備份為 `settings.json.bak-statusline-model-call`）：
@@ -148,7 +148,8 @@ run 'bash "/Users/you/.claude/statusline-model-call/model-call-view.sh"'
 ./uninstall.sh
 ```
 
-先解除安裝兩個 mod 並移除 marketplace，再依 statusLine 的兩種形態處理：
+請用 uninstall.sh 移除，只執行 `claude plugin uninstall` 會留下 statusLine 設定與腳本。
+先解除安裝兩個 mod（plugins-hybrid 市場本身保留），再依 statusLine 的兩種形態處理：
 
 - **形態 A** —— 刪除腳本，並移除 `settings.json` 的 `statusLine` 欄位。
 - **形態 B** —— **只**從入口檔裡刪掉本工具的 marker 區塊，入口檔本身與其他工具原封不動，
