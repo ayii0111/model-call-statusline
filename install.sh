@@ -18,7 +18,6 @@ MARKETPLACE="plugins-hybrid"
 OLD_MARKETPLACE="model-call-statusline"   # 舊版自帶的市場，遷移時清掉
 GITHUB_REPO="ayii0111/model-call-statusline"
 PLUGINS="model-call stream-tap"
-RAW_BASE="https://raw.githubusercontent.com/$GITHUB_REPO/main/statusline"
 
 CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 SETTINGS="$CLAUDE_DIR/settings.json"
@@ -43,20 +42,19 @@ done
 # 把字串包成單引號 shell literal（內部單引號轉義為 '\''）
 squote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 
-# 本機有原始碼就用本機的，curl | bash 的情境則從 GitHub 抓。
-REPO_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+# curl | bash 時本機沒有原始碼：先 clone（私人 repo，git 經 gh 認證），再執行 clone 下來的 install.sh
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)"
 SRC_DIR="$REPO_DIR/statusline"
-LOCAL=0
-[ -f "$SRC_DIR/model-call-view.sh" ] && LOCAL=1
+if [ ! -f "$SRC_DIR/model-call-view.sh" ]; then
+  command -v git >/dev/null 2>&1 || { echo "✗ 需要 git。" >&2; exit 1; }
+  BOOT=$(mktemp -d)
+  git clone -q --depth 1 "https://github.com/$GITHUB_REPO.git" "$BOOT/model-call-statusline"
+  rc=0; bash "$BOOT/model-call-statusline/install.sh" "$@" || rc=$?
+  rm -rf "$BOOT"; exit $rc
+fi
 
-# fetch <檔名> <目的地>：從本機 statusline/ 複製，或從 GitHub 下載
-fetch() {
-  if [ "$LOCAL" = 1 ]; then
-    cp "$SRC_DIR/$1" "$2"
-  else
-    curl -fsSL "$RAW_BASE/$1" -o "$2"
-  fi
-}
+# fetch <檔名> <目的地>：從本機 statusline/ 複製
+fetch() { cp "$SRC_DIR/$1" "$2"; }
 
 # ---- 1. mod：從 plugins-hybrid 市場安裝兩個 plugin ----
 # plugin 由市場從 GitHub 取得並複製到 ~/.claude/plugins/cache，不依賴本機 repo 路徑。

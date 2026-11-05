@@ -87,16 +87,24 @@ MCP 這裡刻意把主次對調（工具欄顯示 server、主參數顯示 tool 
 
 ## 安裝
 
+混合型，收錄於 [plugins-hybrid](https://github.com/ayii0111/plugins-hybrid) 市場。**請一律用 install.sh／uninstall.sh**，只用 `claude plugin install/uninstall` 會安裝或移除不完全（statusLine、hook、指令檔都在 plugin 之外）。
+
+私人 repo：以下方式都需本機已登入有權限的 GitHub 帳號（`gh auth status` 確認）。
+
+### 方式一：curl 一鍵
+
 ```bash
-git clone https://github.com/ayii0111/model-call-statusline
-cd model-call-statusline
-./install.sh
+curl -fsSL -H "Authorization: token $(gh auth token)" https://raw.githubusercontent.com/ayii0111/model-call-statusline/main/install.sh | bash
+# 移除
+curl -fsSL -H "Authorization: token $(gh auth token)" https://raw.githubusercontent.com/ayii0111/model-call-statusline/main/uninstall.sh | bash
 ```
 
-或
+### 方式二：clone 後執行 install.sh
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ayii0111/model-call-statusline/main/install.sh | bash
+git clone https://github.com/ayii0111/model-call-statusline.git && cd model-call-statusline && ./install.sh
+# 移除
+./uninstall.sh
 ```
 
 需要 `jq` 與 `claude` CLI。安裝後重啟 CC 套用。
