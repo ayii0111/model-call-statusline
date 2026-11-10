@@ -32,6 +32,7 @@ const turnAtom = atom({ plugin: 'model-call', key: 'turn' } as const, null)
 // 紀錄保留的筆數（含分隔線）。狀態列只看最近一兩輪，多留是給 /calls 往回翻。
 const HIST_KEEP = 400
 const COMMAND = 'calls'
+const FOLD_COMMAND = 'fold'
 const STREAM_THROTTLE_MS = 300
 // 寫檔的最短間隔；期間的變化留到下一次時鐘再寫。statusLine 每秒才讀一次，再密也沒用。
 const VIEW_THROTTLE_MS = 250
@@ -596,6 +597,11 @@ export const register: Register = on => {
       description: '列出最近幾輪對話的工具調用紀錄（預設 1 輪；all = 全部）',
       argumentHint: '[輪數|all]',
     }).catch(() => {})
+    await $.command.register({
+      name: FOLD_COMMAND,
+      description: '切換狀態列歷史區的展開／收合（expand / collapse / auto 為持續模式）',
+      argumentHint: '[expand|collapse|auto]',
+    }).catch(() => {})
     return next(e)
   })
 
@@ -632,6 +638,30 @@ export const register: Register = on => {
     return { text: out.join('\n') }
   })
 
+  // ---- /fold [expand|collapse|auto]：切換歷史區展開收合（給 opt+z 之類的熱鍵綁） ----
+  // 與 fold.sh 同一份 fold 檔、同一套規則；不留輸出列，只用 toast 告知。
+  on('command.run', { command: FOLD_COMMAND }, async ($, e) => {
+    const path = `${await baseDir($)}/statusline-model-call/fold`
+    let cur = ''
+    try { cur = (await $.fs.read(path)).split('\n')[0]?.trim() ?? '' } catch {}
+    const arg = e.args.trim()
+    let next: string, label: string
+    if (arg === 'expand') { next = 'expanded'; label = '持續展開' }
+    else if (arg === 'collapse') { next = 'collapsed'; label = '持續收合' }
+    else if (arg === 'auto') { next = 'auto'; label = '自動' }
+    else {
+      // 以「現在看到的」為準切換：展開中就收合，否則展開
+      const t = await read($, turnAtom)
+      const shown = await isExpandedNow($, t)
+      next = shown ? 'temp:collapsed' : 'temp:expanded'
+      label = shown ? '暫時收合' : '暫時展開'
+    }
+    await $.fs.write(path, `${next}\n`)
+    void publish($, true)
+    $.ui.toast(`model-call：${label}`)
+    return {}
+  })
+
   // ---- 一輪的開始：閒置時送出的提問（不是插進進行中那一輪的） ----
   //
   // 被 settings hook 擋下的提問（/model-call-expand、/code 這種在本機做完就
@@ -648,8 +678,9 @@ export const register: Register = on => {
     const isBlocked = r.drop !== undefined || Date.now() - blockedAt < BLOCK_WINDOW_MS
     blockedAt = 0
     if (isBlocked) return r
-    // /calls 只是翻看紀錄，不算新的一輪，否則累計列與紀錄會被它洗掉。
-    if (e.turnId === undefined && e.isMeta !== true && e.command?.name !== COMMAND) {
+    // /calls、/fold 只是翻看或切換顯示，不算新的一輪，否則累計列與紀錄會被它洗掉。
+    const cmdName = e.command?.name
+    if (e.turnId === undefined && e.isMeta !== true && cmdName !== COMMAND && cmdName !== FOLD_COMMAND) {
       const now = Date.now()
       const cmd = e.command?.name
       const cfg = cmd !== undefined ? await loadConfig($) : DEFAULTS
