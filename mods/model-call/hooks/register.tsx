@@ -599,8 +599,10 @@ export const register: Register = on => {
     }).catch(() => {})
     await $.command.register({
       name: FOLD_COMMAND,
-      description: '切換狀態列歷史區的展開／收合（expand / collapse / auto 為持續模式）',
+      description: '切換狀態列歷史區的展開／收合（持續有效；auto 回到跟著忙閒走）',
       argumentHint: '[expand|collapse|auto]',
+      // agent 回覆途中按熱鍵也要立刻切換，不排到這一輪結束後
+      immediate: true,
     }).catch(() => {})
     return next(e)
   })
@@ -639,7 +641,8 @@ export const register: Register = on => {
   })
 
   // ---- /fold [expand|collapse|auto]：切換歷史區展開收合（給 opt+z 之類的熱鍵綁） ----
-  // 與 fold.sh 同一份 fold 檔、同一套規則；不留輸出列，只用 toast 告知。
+  // 與 fold.sh 同一份 fold 檔；不帶參數時在「持續展開 ⇄ 持續收合」間切換。
+  // 不留輸出列，只用 toast 告知。
   on('command.run', { command: FOLD_COMMAND }, async ($, e) => {
     const path = `${await baseDir($)}/statusline-model-call/fold`
     let cur = ''
@@ -650,11 +653,11 @@ export const register: Register = on => {
     else if (arg === 'collapse') { next = 'collapsed'; label = '持續收合' }
     else if (arg === 'auto') { next = 'auto'; label = '自動' }
     else {
-      // 以「現在看到的」為準切換：展開中就收合，否則展開
+      // 以「現在看到的」為準切換，且切成持續模式：之後每一輪都維持，直到再按一次或 /fold auto
       const t = await read($, turnAtom)
       const shown = await isExpandedNow($, t)
-      next = shown ? 'temp:collapsed' : 'temp:expanded'
-      label = shown ? '暫時收合' : '暫時展開'
+      next = shown ? 'collapsed' : 'expanded'
+      label = shown ? '收合' : '展開'
     }
     await $.fs.write(path, `${next}\n`)
     void publish($, true)
