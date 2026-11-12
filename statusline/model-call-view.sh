@@ -1,60 +1,89 @@
 #!/usr/bin/env bash
 # model-call-view —— 印出 model-call mod 組好的狀態列
 #
-# mod 在 CC 程序內聽事件，把每一列（文字 + 顏色）寫到
-#   ~/.claude/statusline-model-call/view/<session_id>.json
-# 這支腳本只負責讀它、依當下終端寬度截斷主參數、上色印出。
-# 不解析 transcript；mod 沒載入（檔案不存在）時印出 ⏵⏵ model-call -。
+# mod 在 CC 程序內聽事件，把每一列預先上色、排好，寫到
+#   ~/.claude/statusline-model-call/view/<session_id>.tsv
+# 這支腳本只負責讀它、依當下終端寬度截斷主參數後印出。
+# mod 沒載入（檔案不存在）時印出 ⏵⏵ model-call -。
 #
-# 檔案格式：{ "v": 1, "updated": <ms>, "lines": [ [ [文字, "R;G;B"], [文字, "R;G;B", 1], ... ], ... ] }
-# 第三格是 1 的那一段是主參數，放不下時截斷它並補 …。
+# statusLine 每秒呼叫一次，所以全程只用 bash 內建功能，不開任何程序
+# （舊版每次跑 cat、jq ×2 與管線，約 6 個程序）。
+#
+# 檔案格式：每列一行，欄位以 \x1f 分隔
+#   前段（已上色） 主參數（純文字） 後段（已上色） 固定寬度 主參數寬度 主參數顏色
+# 主參數放不下時依顯示寬度截斷並補 …。
+
+# 逐字取出與算碼位需要 UTF-8；在 bash 裡指定 LC_ALL 會立即生效
+LC_ALL=en_US.UTF-8
 
 CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 VIEW_DIR="$CLAUDE_DIR/statusline-model-call/view"
 # 行尾保留的欄數，避免貼齊右緣時被 Claude Code 的內距擠掉（與舊版相同）。
 LINE_MARGIN=4
 FALLBACK_COLS=100
+ESC=$'\033'
 
 fallback() {
-  printf '\033[38;2;204;113;120m⏵⏵ model-call\033[0m  \033[38;2;124;135;156m-\033[0m\n'
+  printf '%s\n' "${ESC}[38;2;204;113;120m⏵⏵ model-call${ESC}[0m  ${ESC}[38;2;124;135;156m-${ESC}[0m"
 }
 
-command -v jq >/dev/null 2>&1 || { fallback; exit 0; }
+# 讀 stdin 到結尾（read 是內建，不像 $(cat) 要開程序）；用正規表示式取 session_id，不用 jq
+IFS= read -r -d '' input
+re='"session_id"[[:space:]]*:[[:space:]]*"([^"]+)"'
+[[ $input =~ $re ]] || { fallback; exit 0; }
+VIEW="$VIEW_DIR/${BASH_REMATCH[1]}.tsv"
+if [[ ! -f $VIEW ]]; then
+  # 還沒重新載入新版 mod 的 session 只寫 .json：先照舊用 jq 印，等它重載後就不再走這裡
+  [[ -f $VIEW_DIR/${BASH_REMATCH[1]}.json ]] && command -v jq >/dev/null 2>&1 \
+    && exec bash "${BASH_SOURCE[0]%/*}/model-call-view-json.sh" "$VIEW_DIR/${BASH_REMATCH[1]}.json"
+  fallback; exit 0
+fi
 
-input=$(cat)
-SESSION_ID=$(printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null)
-VIEW="$VIEW_DIR/$SESSION_ID.json"
-if [ -z "$SESSION_ID" ] || [ ! -f "$VIEW" ]; then fallback; exit 0; fi
-
-# 終端寬度：Claude Code 會帶 COLUMNS；沒有就試 tput，再不行用退路值。
+# 終端寬度：Claude Code 會帶 COLUMNS；沒有就用退路值（不呼叫 tput，避免每秒開程序）
 COLS="${COLUMNS:-}"
-case "$COLS" in ''|*[!0-9]*) COLS=$(tput cols 2>/dev/null) ;; esac
 case "$COLS" in ''|*[!0-9]*|0) COLS=$FALLBACK_COLS ;; esac
 COLS=$(( COLS - LINE_MARGIN ))
 
-jq -r --argjson cols "$COLS" '
-  # ---- 顯示寬度：CJK、全形、emoji 佔兩欄，其餘一欄（與 mod 相同的區段） ----
-  def cw: if (. >= 4352 and . <= 4447) or (. >= 8986 and . <= 8987) or (. >= 9193 and . <= 9203)
-             or (. >= 11904 and . <= 42191) or (. >= 44032 and . <= 55203) or (. >= 63744 and . <= 64255)
-             or (. >= 65072 and . <= 65103) or (. >= 65280 and . <= 65376) or (. >= 65504 and . <= 65510)
-             or (. >= 127744 and . <= 129791) or (. >= 131072 and . <= 262141)
-          then 2 else 1 end;
-  def dwidth: [explode[] | cw] | add // 0;
-  # 依顯示寬度截斷；放不下時保留一欄給 …。
-  def truncw($w):
-    if dwidth <= $w then .
-    elif $w < 1 then ""
-    else reduce explode[] as $c ({s: [], w: 0, done: false};
-           if .done then .
-           elif .w + ($c | cw) > $w - 1 then .done = true
-           else .s += [$c] | .w += ($c | cw) end)
-         | (.s | implode) + "…" end;
-  def paint($c): "\u001b[38;2;\($c)m" + . + "\u001b[0m";
+# 顯示寬度：CJK、全形、emoji 佔兩欄，其餘一欄（與 mod 的 cw 相同的區段）
+cw() {
+  local c=$1
+  if (( (c >= 0x1100 && c <= 0x115f) || (c >= 0x231a && c <= 0x231b) || (c >= 0x23e9 && c <= 0x23f3)
+     || (c >= 0x2e80 && c <= 0xa4cf) || (c >= 0xac00 && c <= 0xd7a3) || (c >= 0xf900 && c <= 0xfaff)
+     || (c >= 0xfe30 && c <= 0xfe4f) || (c >= 0xff00 && c <= 0xff60) || (c >= 0xffe0 && c <= 0xffe6)
+     || (c >= 0x1f300 && c <= 0x1faff) || (c >= 0x20000 && c <= 0x3fffd) )); then
+    W=2
+  else
+    W=1
+  fi
+}
 
-  .lines[]
-  | ([.[] | select(.[2] != 1) | .[0] | dwidth] | add // 0) as $fixed
-  | map(.[1] as $c
-        | (if .[2] == 1 then (.[0] | truncw($cols - $fixed)) else .[0] end)
-        | if . == "" then "" else paint($c) end)
-  | join("")
-' "$VIEW" 2>/dev/null || fallback
+# 依顯示寬度截斷到 $2 欄，放不下時保留一欄給 …；結果放在 OUT
+truncw() {
+  local s=$1 w=$2 i ch cp used=0
+  OUT=""
+  (( w < 1 )) && return
+  for (( i = 0; i < ${#s}; i++ )); do
+    ch=${s:i:1}
+    printf -v cp '%d' "'$ch"
+    cw "$cp"
+    (( used + W > w - 1 )) && break
+    OUT+=$ch
+    (( used += W ))
+  done
+  OUT+="…"
+}
+
+while IFS=$'\x1f' read -r pre main post fixed mainw color; do
+  if [[ -z $main ]]; then
+    printf '%s\n' "$pre$post"
+    continue
+  fi
+  avail=$(( COLS - fixed ))
+  if (( mainw <= avail )); then
+    OUT=$main
+  else
+    truncw "$main" "$avail"
+  fi
+  [[ -n $OUT ]] && OUT="${ESC}[38;2;${color}m${OUT}${ESC}[0m"
+  printf '%s\n' "$pre$OUT$post"
+done < "$VIEW"

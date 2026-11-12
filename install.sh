@@ -95,6 +95,8 @@ done
 mkdir -p "$TOOL_DIR"
 fetch model-call-view.sh "$TOOL_VIEW" || { echo "✗ 無法取得 model-call-view.sh。" >&2; exit 1; }
 chmod +x "$TOOL_VIEW"
+# 過渡用：還沒重載新版 mod 的 session 只有 .json，由 model-call-view.sh 轉給它用 jq 印
+fetch model-call-view-json.sh "$TOOL_DIR/model-call-view-json.sh" || { echo "✗ 無法取得 model-call-view-json.sh。" >&2; exit 1; }
 echo "· 已安裝腳本：$TOOL_VIEW"
 
 if fetch fold.sh "$TOOL_FOLD" 2>/dev/null; then

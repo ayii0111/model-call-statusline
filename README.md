@@ -119,6 +119,11 @@ git clone https://github.com/ayii0111/model-call-statusline.git && cd model-call
    舊版自帶的 marketplace `model-call-statusline` 若還在，會自動解除並移除。
    不使用 `CLAUDE_CODE_PLUGIN_DIRS`（它會讓專案內 session 的 auto-mode 擋下 Edit）。
 2. **statusLine 腳本** —— 放到 `~/.claude/statusline-model-call/model-call-view.sh`，只負責讀 view 檔印出來。
+   statusLine 每秒呼叫它一次，所以它**全程只用 bash 內建功能，不開任何程序**：
+   mod 除了 `view/<session_id>.json`，還會寫一份預先上色、排好的 `view/<session_id>.tsv`，
+   腳本只讀這份、依 `COLUMNS` 截斷主參數。舊版每次用 `cat`、`jq` ×2 與管線，約 8 個程序；
+   開 5 個 session 時每分鐘差約 2000 個程序，闔蓋閒置時也一樣在跑。
+   還沒重載新版 mod 的 session 只有 `.json`，會暫時轉給 `model-call-view-json.sh` 用 jq 印。
 
 > mod 取自 GitHub，改了 `mods/` 的程式碼後要先推送，再重跑 install.sh 並重啟 CC 才會生效。
 > 也可用 plugins-hybrid 市場的 `install-all.sh` 連同其他混合型專案一起安裝。

@@ -97,7 +97,7 @@ if [ -f "$SETTINGS" ]; then
 fi
 
 # ---- 4. 腳本與 mod 寫的狀態檔；config.sh 是使用者自己的，保留不刪 ----
-rm -f "$TOOL_DIR/model-call-view.sh" "$TOOL_DIR/model-call.sh" "$TOOL_DIR/fold.sh" \
+rm -f "$TOOL_DIR/model-call-view.sh" "$TOOL_DIR/model-call-view-json.sh" "$TOOL_DIR/model-call.sh" "$TOOL_DIR/fold.sh" \
       "$TOOL_DIR/model-call-expand-hook.sh" "$TOOL_DIR/fold"
 rm -rf "$TOOL_DIR/view" "$TOOL_DIR/live" "$TOOL_DIR/marketplace"
 if rmdir "$TOOL_DIR" 2>/dev/null; then

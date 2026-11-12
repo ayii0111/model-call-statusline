@@ -525,7 +525,33 @@ async function isExpandedNow($: EngineInterface, t: Turn | null): Promise<boolea
 }
 
 // ============================================================
-// 寫出：VIEW_DIR/<session_id>.json，給 statusLine 腳本讀
+// 給 statusLine 腳本的預先排版：VIEW_DIR/<session_id>.tsv
+//
+// statusLine 每秒呼叫一次腳本。舊做法是腳本用 jq 解析 view json，每次開好幾個程序；
+// 這裡先把能做的都做完，腳本只用 bash 內建功能讀這份檔，不開任何程序。
+// 每列一行，欄位以 \x1f 分隔（不用 tab：bash 的 read 會把連續 tab 併成一個，空欄位就錯位）：
+//   前段（已上色） 主參數（純文字） 後段（已上色） 固定寬度 主參數寬度 主參數顏色
+// 寬度依當下終端而定，只有腳本知道，所以主參數的截斷仍留給腳本做。
+// 副檔名沿用 .tsv 只是表示「一列一筆」。
+// ============================================================
+const ESC = '\u001b'
+const SEP = '\u001f'
+const paintSeg = (text: string, c: string) => (text === '' ? '' : `${ESC}[38;2;${c}m${text}${ESC}[0m`)
+const oneLine = (s: string) => s.replace(/[\t\r\n\u001f]/g, ' ')
+
+function tsvLine(l: Line): string {
+  let pre = '', post = '', main = '', mainC = '', fixed = 0, seen = false
+  for (const s of l) {
+    const text = oneLine(s[0])
+    if (s[2] === 1 && !seen) { seen = true; main = text; mainC = s[1]; continue }
+    fixed += dwidth(text)
+    if (seen) post += paintSeg(text, s[1]); else pre += paintSeg(text, s[1])
+  }
+  return [pre, main, post, fixed, dwidth(main), mainC].join(SEP)
+}
+
+// ============================================================
+// 寫出：VIEW_DIR/<session_id>.json（/calls 等用）與 .tsv（statusLine 腳本用）
 //
 // 狀態一變就寫，但兩次之間至少隔 VIEW_THROTTLE_MS；被擋下的變化標成 dirty，
 // 由時鐘補寫。在跑的時候時鐘每秒也寫一次，讓耗時與閃爍跟著動。
@@ -568,9 +594,13 @@ async function publish($: EngineInterface, force = false): Promise<void> {
     const t = await read($, turnAtom)
     const cfg = await loadConfig($)
     const lines = buildLines(t, cfg, await isExpandedNow($, t), now)
-    const path = `${await baseDir($)}/statusline-model-call/view/${await $.session.id()}.json`
+    const base = `${await baseDir($)}/statusline-model-call/view/${await $.session.id()}`
     const text = JSON.stringify({ v: 1, updated: now, lines })
-    writing = writing.then(() => $.fs.write(path, text)).catch(() => {})
+    const tsv = lines.map(tsvLine).join('\n') + '\n'
+    writing = writing
+      .then(() => $.fs.write(`${base}.json`, text))
+      .then(() => $.fs.write(`${base}.tsv`, tsv))
+      .catch(() => {})
   } catch {}
 }
 
