@@ -1,3 +1,21 @@
+/*
+## 指令功能概述:
+model-call 在 statusLine 即時顯示本輪調用了哪些工具、skill、hook（由事件驅動，寫到檔案再由 statusline 腳本印出）。
+以下兩個指令用來翻看調用紀錄與切換歷史區的展開／收合；兩者都不算新的一輪，不會洗掉當前的累計列。
+
+## 所屬 plugin:
+model-call (v0.2.0，plugins-hybrid marketplace)
+
+## 指令用法:
+- 指令抽象格式: /calls [輪數|all] | /fold [expand|collapse|auto]
+- /calls: 列出最近 1 輪的工具調用紀錄
+- /calls <輪數>: 列出最近 N 輪的調用紀錄（舊的在上）；resume 或重開後，之前的紀錄不會保留
+- /calls all: 列出本 session 全部輪次的調用紀錄
+- /fold: 以目前看到的狀態為準，在「持續展開」與「持續收合」之間切換，只用 toast 告知（對話進行中可用，適合綁熱鍵）
+- /fold expand: 持續展開
+- /fold collapse: 持續收合
+- /fold auto: 回到自動模式（在跑時展開、收工時收合）
+*/
 // model-call —— 在 statusLine 顯示本輪調用了什麼
 //
 // 這是 statusline-model-call 的 mod 版。累計列在最上面，紀錄由上往下長：
