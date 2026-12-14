@@ -65,7 +65,7 @@
 # SHOW_LAST=0
 
 # 展開時顯示幾筆歷史（收合時固定 1 筆）
-# HISTORY_LINES=5
+# HISTORY_LINES=3
 
 # 展開／收合預設跟著忙閒走：這一輪還在跑就展開、收工就收合。
 # 想改就用 slash command（純本機，不會呼叫模型）：

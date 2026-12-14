@@ -74,7 +74,7 @@ const DEFAULTS: Config = {
   palette: ['237;194;196', '164;190;243', '199;217;183', '155;194;200', '190;183;164'],
   spinner: ['.  ', '.. ', '...', '   '],
   showInflight: true, showLast: true,
-  maxlen: 0, histLines: 5, thinkMinSec: 1,
+  maxlen: 0, histLines: 3, thinkMinSec: 1,
   ex: { hook: [], tool: [], skill: [], mcp: [], agent: [] },
 }
 
@@ -104,7 +104,7 @@ function parseConfig(src: string): Config {
     palette: a('PALETTE', DEFAULTS.palette).filter(x => x.length > 0),
     spinner: a('SPINNER_FRAMES', DEFAULTS.spinner),
     showInflight: s('SHOW_INFLIGHT', '1') !== '0', showLast: s('SHOW_LAST', '1') !== '0',
-    maxlen: n('INFLIGHT_MAXLEN', 0), histLines: n('HISTORY_LINES', 5), thinkMinSec: n('THINK_MIN_SEC', 1),
+    maxlen: n('INFLIGHT_MAXLEN', 0), histLines: n('HISTORY_LINES', 3), thinkMinSec: n('THINK_MIN_SEC', 1),
     ex: {
       hook: a('EXCLUDE_HOOK', []), tool: a('EXCLUDE_TOOL', []), skill: a('EXCLUDE_SKILL', []),
       mcp: a('EXCLUDE_MCP', []), agent: a('EXCLUDE_AGENT', []),
