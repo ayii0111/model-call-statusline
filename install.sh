@@ -19,7 +19,7 @@ set -e
 
 NAME="statusline-model-call"
 MARKETPLACE="plugins-hybrid"
-OLD_MARKETPLACES="model-call-statusline model-call-statusline-win"   # 舊版自帶的市場、Windows 專用版，遷移時清掉
+OLD_MARKETPLACES="model-call-statusline"   # 舊版自帶的市場，遷移時清掉
 GITHUB_REPO="ayii0111/model-call-statusline"
 PLUGINS="model-call stream-tap"
 
@@ -51,6 +51,13 @@ SELF_CMD="bash \"$(native_path "$TOOL_VIEW")\""
 if [ "$OS" = win ]; then HOOK_CMD="bash \"$(native_path "$TOOL_HOOK")\""; else HOOK_CMD="$TOOL_HOOK"; fi
 
 command -v claude >/dev/null 2>&1 || { echo "✗ 需要 claude，請先安裝。" >&2; exit 1; }
+
+# 舊的 Windows 專用版還在就停下，不做任何更動；由執行安裝的人（或 agent）自行移除後再重跑
+if [ "$OS" = win ] && claude plugin list --json 2>/dev/null | grep -F '@model-call-statusline-win"' >/dev/null; then
+  echo "✗ 已經安裝了舊的 Windows 版：model-call-statusline-win，本次未做任何更動。請先在 PowerShell 移除，再重新執行安裝：" >&2
+  echo "  irm https://raw.githubusercontent.com/ayii0111/model-call-statusline-win/main/uninstall.ps1 | iex" >&2
+  exit 1
+fi
 
 # 把字串包成單引號 shell literal（內部單引號轉義為 '\''）
 squote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
@@ -116,9 +123,8 @@ if [ -z "${PLUGINS_HYBRID_MARKET_READY:-}" ]; then
   fi
 fi
 
-# 遷移：清掉舊版自帶市場（含 ~/.claude 底下的快照）與 Windows 專用版的安裝，避免 mod 重複載入
+# 遷移：清掉舊版自帶市場（含 ~/.claude 底下的快照）的安裝，避免 mod 重複載入
 # 腳本、config.sh 與入口檔標記的位置都相同，後面的步驟會直接接手更新
-FROM_WIN=0
 for m in $OLD_MARKETPLACES; do
   has_market "$m" || continue
   for p in $PLUGINS; do
@@ -126,7 +132,6 @@ for m in $OLD_MARKETPLACES; do
   done
   claude plugin marketplace remove "$m" >/dev/null 2>&1 || true
   rm -rf "$TOOL_DIR/marketplace"
-  case "$m" in *-win) FROM_WIN=1 ;; esac
   echo "· 已移除舊 marketplace：$m"
 done
 
@@ -237,8 +242,6 @@ esac
 #   - buty-statusline 在時歸它管：設 0（事件驅動），由它的 refresh-all.sh 控制
 #   - Windows：使用者自己設成大於 0 就保留（macOS 沿用原本做法，一律寫入）
 CUR=$(jq -r '.statusLine.refreshInterval // 0' "$SETTINGS" | tr -d '\r')
-# Windows 專用版寫入的 1 沒有留標記，遷移時補上
-if [ "$FROM_WIN" = 1 ] && [ "$CUR" = 1 ]; then : > "$REFRESH_MARK"; fi
 KEEP=0
 if [ "$OS" = win ]; then
   case "$CUR" in *[1-9]*) KEEP=1 ;; esac

@@ -13,7 +13,7 @@ set -e
 
 NAME="statusline-model-call"
 MARKETPLACE="plugins-hybrid"
-OLD_MARKETPLACES="model-call-statusline model-call-statusline-win"   # 舊版自帶的市場、Windows 專用版
+OLD_MARKETPLACES="model-call-statusline"   # 舊版自帶的市場
 PLUGINS="model-call stream-tap"
 
 case "${OSTYPE:-}" in

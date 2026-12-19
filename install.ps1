@@ -1,5 +1,5 @@
 ﻿# model-call-statusline 安裝（Windows）：找到 Git Bash 與原始碼後執行 install.sh，實際工作都在 install.sh
-# 可重跑：重跑即更新；裝過 Windows 專用版（model-call-statusline-win）會自動遷移，config.sh 保留
+# 可重跑：重跑即更新；舊的 Windows 版（model-call-statusline-win）還在時會回報並停下
 
 # 包在 script block 內並以 throw 中止：用 irm | iex 執行時，exit 會關掉使用者的視窗
 & {

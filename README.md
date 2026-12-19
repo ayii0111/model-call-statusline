@@ -124,7 +124,11 @@ Windows 若因執行原則擋下本地 `.ps1`，改用 `powershell -ExecutionPol
 
 需要 `claude` CLI 與 `jq`（Windows 沒有 `jq` 時會自動下載並驗證 SHA256）。安裝後重啟 CC 套用。
 
-裝過 Windows 專用版（`model-call-statusline-win`）的話，直接執行上面的安裝指令即可：會先解除舊版的 mod 與市場，`config.sh` 保留不動。
+舊的 Windows 版（`model-call-statusline-win`）還在時，安裝會回報已安裝並停下，不做任何更動。請先執行它的移除指令，再重新安裝：
+
+```powershell
+irm https://raw.githubusercontent.com/ayii0111/model-call-statusline-win/main/uninstall.ps1 | iex
+```
 
 ### 平台差異
 
