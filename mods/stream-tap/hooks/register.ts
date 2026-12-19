@@ -54,7 +54,8 @@ function pickParam(json: string, below: number): [string, number] | undefined {
     if (raw !== undefined) {
       let v: string
       try { v = JSON.parse(`"${raw}"`) } catch { v = raw }
-      if (k === 'file_path' || k === 'notebook_path') v = v.split('/').pop() ?? v
+      // Windows 路徑以反斜線分隔，JSON 沒解開時還是跳脫形式（\\），一併當分隔
+      if (k === 'file_path' || k === 'notebook_path') v = v.split(/[\\/]+/).pop() ?? v
       if (k === 'url') v = v.replace(/^https?:\/\//, '').split('/')[0] ?? v
       return [v, rank]
     }
@@ -75,7 +76,8 @@ export const register: Register = on => {
       const sid = await $.session.id()
       s = sessions.get(sid)
       if (!s) {
-        const base = (await $.env.get('CLAUDE_CONFIG_DIR')) ?? `${await $.env.get('HOME')}/.claude`
+        const base = (await $.env.get('CLAUDE_CONFIG_DIR')) ??
+          `${(await $.env.get('HOME')) ?? (await $.env.get('USERPROFILE'))}/.claude`
         s = {
           live: { phase: 'request', since: Date.now(), step: 0, chars: 0 },
           recent: [],

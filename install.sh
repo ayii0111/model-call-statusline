@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# statusline-model-call 安裝腳本（mod 版）
+# statusline-model-call 安裝腳本（mod 版），macOS 與 Windows（Git Bash）共用
+# Windows 由 install.ps1 找到 Git Bash 後呼叫本腳本；也可以直接在 Git Bash 執行。
 #
 # 由兩部分組成，缺一不可：
 #   1. mod（model-call、stream-tap）：在 CC 程序內聽事件，把狀態列內容寫成 view 檔。
@@ -10,16 +11,26 @@
 #        A. 沒人用 statusLine → command 直接指向 model-call-view.sh
 #        B. 已有其他工具佔用 → 產生統一入口 statusline-wrapper.sh，兩者並存
 #
+# 與 buty-statusline 可同時安裝、順序不限：共用統一入口，refreshInterval 歸 buty 管（見第 3 段）。
+# Windows 沒有 jq 時會下載到 ~/.claude/statusline-model-call/bin/（只在安裝／移除時用）。
+#
 # 可重跑：重跑即更新 mod 與腳本，設定檔 config.sh 永遠不覆蓋。
 set -e
 
 NAME="statusline-model-call"
 MARKETPLACE="plugins-hybrid"
-OLD_MARKETPLACE="model-call-statusline"   # 舊版自帶的市場，遷移時清掉
+OLD_MARKETPLACES="model-call-statusline model-call-statusline-win"   # 舊版自帶的市場、Windows 專用版，遷移時清掉
 GITHUB_REPO="ayii0111/model-call-statusline"
 PLUGINS="model-call stream-tap"
 
+case "${OSTYPE:-}" in
+  darwin*) OS=mac ;;
+  msys*|mingw*|cygwin*) OS=win ;;
+  *) OS=other ;;
+esac
+
 CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+[ "$OS" = win ] && CLAUDE_DIR="$(cygpath -u "$CLAUDE_DIR")"
 SETTINGS="$CLAUDE_DIR/settings.json"
 TOOL_DIR="$CLAUDE_DIR/$NAME"
 TOOL_VIEW="$TOOL_DIR/model-call-view.sh"
@@ -27,17 +38,19 @@ TOOL_CONFIG="$TOOL_DIR/config.sh"
 TOOL_FOLD="$TOOL_DIR/fold.sh"
 TOOL_HOOK="$TOOL_DIR/model-call-expand-hook.sh"
 WRAPPER="$CLAUDE_DIR/statusline-wrapper.sh"
+BUTY_RE='/(buty-statusline|coralline)/statusline\.sh'   # buty-statusline 的指令（coralline 是舊名）
+REFRESH_MARK="$TOOL_DIR/refresh-interval-set"   # 存在＝refreshInterval 1 是本工具設的，不是使用者
 
 BEGIN_MARK="# >>> $NAME >>>"
 END_MARK="# <<< $NAME <<<"
-SELF_CMD="bash \"$TOOL_VIEW\""
 
-for bin in jq claude; do
-  command -v "$bin" >/dev/null 2>&1 || {
-    echo "✗ 需要 $bin，請先安裝。" >&2
-    exit 1
-  }
-done
+# 寫進 settings.json 的路徑：Windows 用 C:/Users/... 的形式，Git Bash 與 Windows 程式都認得
+native_path() { if [ "$OS" = win ]; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
+SELF_CMD="bash \"$(native_path "$TOOL_VIEW")\""
+# Windows 沒有可靠的執行權限，hook 一律用 bash 呼叫
+if [ "$OS" = win ]; then HOOK_CMD="bash \"$(native_path "$TOOL_HOOK")\""; else HOOK_CMD="$TOOL_HOOK"; fi
+
+command -v claude >/dev/null 2>&1 || { echo "✗ 需要 claude，請先安裝。" >&2; exit 1; }
 
 # 把字串包成單引號 shell literal（內部單引號轉義為 '\''）
 squote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
@@ -53,6 +66,40 @@ if [ ! -f "$SRC_DIR/model-call-view.sh" ]; then
   rm -rf "$BOOT"; exit $rc
 fi
 
+# ---- 0. jq ----
+# Git for Windows 沒有附 jq：下載官方版本並驗證 SHA256
+if [ "$OS" = win ]; then
+  PATH="$TOOL_DIR/bin:$PATH"
+  if ! command -v jq >/dev/null 2>&1; then
+    JQ_URL="https://github.com/jqlang/jq/releases/latest/download"
+    JQ_ASSET="jq-windows-amd64.exe"
+    mkdir -p "$TOOL_DIR/bin"
+    curl -fsSL -o "$TOOL_DIR/bin/jq.download" "$JQ_URL/$JQ_ASSET"
+    WANT=$(curl -fsSL "$JQ_URL/sha256sum.txt" | tr -d '\r' | awk -v f="$JQ_ASSET" '{ n = $2; sub(/^\*/, "", n) } n == f { print $1; exit }')
+    GOT=$(sha256sum < "$TOOL_DIR/bin/jq.download" | awk '{ print $1 }')
+    if [ -z "$WANT" ] || [ "$WANT" != "$GOT" ]; then
+      rm -f "$TOOL_DIR/bin/jq.download"
+      echo "✗ jq 下載後驗證失敗（SHA256 不符）。" >&2; exit 1
+    fi
+    mv -f "$TOOL_DIR/bin/jq.download" "$TOOL_DIR/bin/jq.exe"
+    echo "· 已下載 jq：$TOOL_DIR/bin/jq.exe"
+  fi
+fi
+command -v jq >/dev/null 2>&1 || { echo "✗ 需要 jq，請先安裝。" >&2; exit 1; }
+
+# 用 jq 改寫 settings.json（Windows 版 jq 輸出 CRLF，去掉 CR）；結果是空的就不動原檔
+edit_settings() {
+  local tmp
+  tmp=$(mktemp)
+  jq "$@" "$SETTINGS" | tr -d '\r' > "$tmp"
+  [ -s "$tmp" ] || { rm -f "$tmp"; echo "✗ 無法改寫 ${SETTINGS}（內容不是合法的 JSON？）" >&2; exit 1; }
+  mv "$tmp" "$SETTINGS"
+}
+
+# 用 --json 判斷市場與 plugin 是否存在，不比對清單的行首符號（因平台而異）
+has_market() { claude plugin marketplace list --json 2>/dev/null | grep -E "\"name\":[[:space:]]*\"$1\"" >/dev/null; }
+has_plugin() { claude plugin list --json 2>/dev/null | grep -F "\"$1\"" >/dev/null; }
+
 # fetch <檔名> <目的地>：從本機 statusline/ 複製
 fetch() { cp "$SRC_DIR/$1" "$2"; }
 
@@ -60,7 +107,7 @@ fetch() { cp "$SRC_DIR/$1" "$2"; }
 # plugin 由市場從 GitHub 取得並複製到 ~/.claude/plugins/cache，不依賴本機 repo 路徑。
 # 由 plugins-hybrid 的 install-all.sh 呼叫時，市場已註冊好，略過
 if [ -z "${PLUGINS_HYBRID_MARKET_READY:-}" ]; then
-  if claude plugin marketplace list 2>/dev/null | grep -qE "❯ ${MARKETPLACE}\$"; then
+  if has_market "$MARKETPLACE"; then
     claude plugin marketplace update "$MARKETPLACE" >/dev/null
     echo "· 已更新 marketplace：$MARKETPLACE"
   else
@@ -69,20 +116,23 @@ if [ -z "${PLUGINS_HYBRID_MARKET_READY:-}" ]; then
   fi
 fi
 
-# 遷移：清掉舊版自帶市場（含 ~/.claude 底下的快照）的安裝，避免 mod 重複載入
-if claude plugin marketplace list 2>/dev/null | grep -qE "❯ ${OLD_MARKETPLACE}\$"; then
+# 遷移：清掉舊版自帶市場（含 ~/.claude 底下的快照）與 Windows 專用版的安裝，避免 mod 重複載入
+# 腳本、config.sh 與入口檔標記的位置都相同，後面的步驟會直接接手更新
+FROM_WIN=0
+for m in $OLD_MARKETPLACES; do
+  has_market "$m" || continue
   for p in $PLUGINS; do
-    claude plugin uninstall "$p@$OLD_MARKETPLACE" >/dev/null 2>&1 || true
+    claude plugin uninstall "$p@$m" >/dev/null 2>&1 || true
   done
-  claude plugin marketplace remove "$OLD_MARKETPLACE" >/dev/null 2>&1 || true
+  claude plugin marketplace remove "$m" >/dev/null 2>&1 || true
   rm -rf "$TOOL_DIR/marketplace"
-  echo "· 已移除舊 marketplace：$OLD_MARKETPLACE"
-fi
+  case "$m" in *-win) FROM_WIN=1 ;; esac
+  echo "· 已移除舊 marketplace：$m"
+done
 
-INSTALLED=$(claude plugin list 2>/dev/null || true)
 for p in $PLUGINS; do
   id="$p@$MARKETPLACE"
-  if printf '%s' "$INSTALLED" | grep -qF "$id"; then
+  if has_plugin "$id"; then
     claude plugin update "$id" >/dev/null
     echo "· 已更新 mod：$id"
   else
@@ -113,17 +163,36 @@ else
 fi
 
 # ---- 3. 接上 statusLine ----
+# buty-statusline 的 refresh-all.sh 正在背景改 settings.json 時，先等它結束（最多 60 秒）
+# coralline 是 buty 舊版（Windows 專用版仍在用）的目錄名
+i=0
+while { [ -d "$HOME/.claude/buty-statusline/refresh-all.lock" ] || [ -d "$HOME/.claude/coralline/refresh-all.lock" ]; } \
+      && [ "$i" -lt 60 ]; do sleep 1; i=$((i + 1)); done
+
 [ -f "$SETTINGS" ] || printf '{}\n' > "$SETTINGS"
-PREV=$(jq -r '.statusLine.command // empty' "$SETTINGS")
+PREV=$(jq -r '.statusLine.command // empty' "$SETTINGS" | tr -d '\r')
 cp "$SETTINGS" "$SETTINGS.bak-$NAME"
 
-# 本工具在入口檔裡的區塊；舊版（解析 transcript）的區塊也會被換成這個
+# 把本工具的區塊放到入口檔最後，先拿掉既有的：
+#   - marker 區塊（含舊版解析 transcript 的）
+#   - 沒有標記的本工具列：先裝本工具再裝 buty 時，buty 會把原指令包進入口檔，不清掉就會重複
 write_block() {
+  local tmp
+  tmp=$(mktemp)
   {
+    awk -v b="$BEGIN_MARK" -v e="$END_MARK" -v n="/$NAME/" '
+      $0 == b { skip = 1; next }
+      skip && $0 == e { skip = 0; next }
+      skip { next }
+      /^run / && index($0, n) { next }
+      { print }
+    ' "$WRAPPER"
     printf '\n%s\n' "$BEGIN_MARK"
     printf 'run %s\n' "$(squote "$SELF_CMD")"
     printf '%s\n' "$END_MARK"
-  } >> "$WRAPPER"
+  } | cat -s > "$tmp"
+  mv "$tmp" "$WRAPPER"
+  chmod +x "$WRAPPER"
 }
 
 case "$PREV" in
@@ -131,11 +200,7 @@ case "$PREV" in
   *statusline-wrapper.sh*)
     NEW_CMD="$PREV"
     [ -f "$WRAPPER" ] || { echo "✗ command 指向 $WRAPPER 但檔案不存在。" >&2; exit 1; }
-    TMP=$(mktemp)
-    sed "/^$BEGIN_MARK\$/,/^$END_MARK\$/d" "$WRAPPER" > "$TMP"
-    mv "$TMP" "$WRAPPER"
     write_block
-    chmod +x "$WRAPPER"
     echo "· 已在入口檔接上本工具：$WRAPPER"
     ;;
 
@@ -162,19 +227,35 @@ run() { printf '%s' "$input" | eval "$1"; }
 WRAPPER_HEAD
     printf 'run %s\n' "$(squote "$PREV")" >> "$WRAPPER"
     write_block
-    chmod +x "$WRAPPER"
-    NEW_CMD="bash \"$WRAPPER\""
+    NEW_CMD="bash \"$(native_path "$WRAPPER")\""
     echo "· 偵測到既有 statusLine，已建立統一入口：$WRAPPER"
     echo "  納入原指令：$PREV"
     ;;
 esac
 
-# refreshInterval: 1 是讀秒與閃爍的驅動來源，不要調大。
-TMP=$(mktemp)
-jq --arg cmd "$NEW_CMD" \
-   '.statusLine = { type: "command", command: $cmd, refreshInterval: 1 }' \
-   "$SETTINGS" > "$TMP"
-mv "$TMP" "$SETTINGS"
+# refreshInterval: 1 是讀秒與閃爍的驅動來源，不要調大。例外：
+#   - buty-statusline 在時歸它管：設 0（事件驅動），由它的 refresh-all.sh 控制
+#   - Windows：使用者自己設成大於 0 就保留（macOS 沿用原本做法，一律寫入）
+CUR=$(jq -r '.statusLine.refreshInterval // 0' "$SETTINGS" | tr -d '\r')
+# Windows 專用版寫入的 1 沒有留標記，遷移時補上
+if [ "$FROM_WIN" = 1 ] && [ "$CUR" = 1 ]; then : > "$REFRESH_MARK"; fi
+KEEP=0
+if [ "$OS" = win ]; then
+  case "$CUR" in *[1-9]*) KEEP=1 ;; esac
+  if [ "$CUR" = 1 ] && [ -f "$REFRESH_MARK" ]; then KEEP=0; fi   # 這個 1 是本工具設的
+fi
+if [ "$KEEP" = 1 ]; then
+  INTERVAL="$CUR"
+elif [ "$NEW_CMD" != "$SELF_CMD" ] && grep -qE "$BUTY_RE" "$WRAPPER"; then
+  INTERVAL=0
+else
+  INTERVAL=1
+  if [ "$CUR" = 0 ]; then : > "$REFRESH_MARK"; fi
+fi
+# 只改這三個欄位，其他（例如 padding）保留
+edit_settings --arg cmd "$NEW_CMD" --argjson n "$INTERVAL" \
+  '.statusLine = ((.statusLine // {}) + { type: "command", command: $cmd, refreshInterval: $n })'
+echo "· statusLine 已接上（refreshInterval ${INTERVAL}）。"
 
 # ---- 4. /model-call-expand：純本機的展開／收合指令 ----
 # 指令檔帶 disable-model-invocation: true，再用 UserPromptExpansion hook
@@ -186,15 +267,14 @@ if fetch model-call-expand.md "$CLAUDE_DIR/commands/model-call-expand.md" 2>/dev
 
   # 註冊 hook。用 matcher 認指令名，且先濾掉自己既有的那筆再加回去，
   # 重跑 install.sh 才不會越疊越多。
-  TMP=$(mktemp)
-  jq --arg hook "$TOOL_HOOK" '
+  edit_settings --arg hook "$HOOK_CMD" '
     .hooks //= {}
     | .hooks.UserPromptExpansion //= []
     | .hooks.UserPromptExpansion =
         ((.hooks.UserPromptExpansion | map(select(.matcher != "model-call-expand")))
          + [{ matcher: "model-call-expand",
               hooks: [{ type: "command", command: $hook, timeout: 10 }] }])
-  ' "$SETTINGS" > "$TMP" && mv "$TMP" "$SETTINGS"
+  '
   echo "· 已註冊 /model-call-expand（純本機，不呼叫模型）"
 fi
 

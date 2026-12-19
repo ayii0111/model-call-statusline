@@ -91,7 +91,11 @@ MCP 這裡刻意把主次對調（工具欄顯示 server、主參數顯示 tool 
 
 私人 repo：以下方式都需本機已登入有權限的 GitHub 帳號（`gh auth status` 確認）。
 
-### 方式一：curl 一鍵
+支援 macOS 與 Windows 10 x64，共用同一份程式。Windows 需要 Git for Windows（Claude Code 本來就需要），並先執行過 `gh auth setup-git`。
+
+### 方式一：一鍵安裝
+
+macOS（curl）：
 
 ```bash
 curl -fsSL -H "Authorization: token $(gh auth token)" https://raw.githubusercontent.com/ayii0111/model-call-statusline/main/install.sh | bash
@@ -99,15 +103,46 @@ curl -fsSL -H "Authorization: token $(gh auth token)" https://raw.githubusercont
 curl -fsSL -H "Authorization: token $(gh auth token)" https://raw.githubusercontent.com/ayii0111/model-call-statusline/main/uninstall.sh | bash
 ```
 
-### 方式二：clone 後執行 install.sh
+Windows（PowerShell irm）：
 
-```bash
-git clone https://github.com/ayii0111/model-call-statusline.git && cd model-call-statusline && ./install.sh
+```powershell
+(irm -Headers @{Authorization="token $(gh auth token)"} https://raw.githubusercontent.com/ayii0111/model-call-statusline/main/install.ps1).TrimStart([char]0xFEFF) | iex
 # 移除
-./uninstall.sh
+(irm -Headers @{Authorization="token $(gh auth token)"} https://raw.githubusercontent.com/ayii0111/model-call-statusline/main/uninstall.ps1).TrimStart([char]0xFEFF) | iex
 ```
 
-需要 `jq` 與 `claude` CLI。安裝後重啟 CC 套用。
+### 方式二：clone 後本地執行
+
+```bash
+git clone https://github.com/ayii0111/model-call-statusline.git
+cd model-call-statusline
+./install.sh          # macOS；移除：./uninstall.sh
+.\install.ps1         # Windows；移除：.\uninstall.ps1
+```
+
+Windows 若因執行原則擋下本地 `.ps1`，改用 `powershell -ExecutionPolicy Bypass -File .\install.ps1`（移除同理）。
+
+需要 `claude` CLI 與 `jq`（Windows 沒有 `jq` 時會自動下載並驗證 SHA256）。安裝後重啟 CC 套用。
+
+裝過 Windows 專用版（`model-call-statusline-win`）的話，直接執行上面的安裝指令即可：會先解除舊版的 mod 與市場，`config.sh` 保留不動。
+
+### 平台差異
+
+| 項目 | macOS | Windows |
+|---|---|---|
+| 安裝入口 | `install.sh` | `install.ps1` 找到 Git Bash 後執行同一支 `install.sh` |
+| `jq` | 自行安裝 | 沒有時下載到 `~/.claude/statusline-model-call/bin/`，只在安裝／移除時用 |
+| 寫入 `settings.json` 的路徑 | `/Users/...` | `C:/Users/...`，hook 以 `bash "..."` 呼叫 |
+| mod 的家目錄 | `HOME` | 沒有 `HOME` 時用 `USERPROFILE` |
+| `refreshInterval` | 一律寫入 | 使用者自己設成大於 0 的值會保留 |
+
+### 與 buty-statusline 一起用
+
+兩者可同時安裝，安裝與移除的順序不限，共用統一入口 `~/.claude/statusline-wrapper.sh`（buty 在第一列）。
+`refreshInterval` 歸 buty 管：它在時設為 0（事件驅動，省電），所以讀秒與閃爍只在 CC 有事件時更新，不會每秒跳動；
+沒有 buty 時才設為 1。`~/.claude/statusline-model-call/refresh-interval-set` 是「這個 1 由本工具設定」的標記，移除時據此還原。
+
+### 安裝了什麼
 
 本工具分兩部分，install.sh 一次裝好：
 
@@ -158,10 +193,11 @@ run 'bash "/Users/you/.claude/statusline-model-call/model-call-view.sh"'
 ## 移除
 
 ```bash
-./uninstall.sh
+./uninstall.sh        # macOS
+.\uninstall.ps1       # Windows
 ```
 
-請用 uninstall.sh 移除，只執行 `claude plugin uninstall` 會留下 statusLine 設定與腳本。
+請用 uninstall.sh（Windows 為 uninstall.ps1）移除，只執行 `claude plugin uninstall` 會留下 statusLine 設定與腳本。
 先解除安裝兩個 mod（plugins-hybrid 市場本身保留），再依 statusLine 的兩種形態處理：
 
 - **形態 A** —— 刪除腳本，並移除 `settings.json` 的 `statusLine` 欄位。

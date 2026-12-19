@@ -113,7 +113,9 @@ function parseConfig(src: string): Config {
 }
 
 async function baseDir($: EngineInterface): Promise<string> {
-  return (await $.env.get('CLAUDE_CONFIG_DIR')) ?? `${await $.env.get('HOME')}/.claude`
+  // Windows 從 PowerShell／cmd 啟動時通常沒有 HOME，改用 USERPROFILE（與 Git Bash 的 $HOME 同一個目錄）
+  return (await $.env.get('CLAUDE_CONFIG_DIR')) ??
+    `${(await $.env.get('HOME')) ?? (await $.env.get('USERPROFILE'))}/.claude`
 }
 
 async function loadConfig($: EngineInterface): Promise<Config> {
@@ -135,7 +137,7 @@ function mainParam(name: string, i: Record<string, unknown>): string {
   if (str(i.description)) return str(i.description)
   if (name.startsWith('mcp__')) return name.split('__')[2] ?? ''
   if (['Read', 'Edit', 'Write', 'NotebookEdit'].includes(name))
-    return (str(i.file_path) || str(i.notebook_path)).split('/').pop() ?? ''
+    return (str(i.file_path) || str(i.notebook_path)).split(/[\\/]/).pop() ?? ''
   if (name === 'Grep' || name === 'Glob') return str(i.pattern)
   if (name === 'WebSearch' || name === 'ToolSearch') return str(i.query)
   if (name === 'WebFetch') return str(i.url).replace(/^https?:\/\//, '').split('/')[0] ?? ''

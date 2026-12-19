@@ -1,0 +1,6 @@
+# Windows 取出時仍維持 LF，否則 Git Bash 無法執行
+*.sh text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.ts text eol=lf
+*.tsx text eol=lf

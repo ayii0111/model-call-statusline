@@ -18,17 +18,21 @@ cat >/dev/null 2>&1   # 吃掉 stdin 的 hook payload，不讀也要收
 CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 FOLD_SH="$CLAUDE_DIR/statusline-model-call/fold.sh"
 
-if [ -x "$FOLD_SH" ]; then
+if [ -f "$FOLD_SH" ]; then
   # 後面的參數（/model-call-expand collapse 這種）原樣轉給 fold.sh；沒給就是 toggle。
-  out=$("$FOLD_SH" ${CLAUDE_USER_PROMPT_ARGS:-} 2>&1) || out="切換失敗"
+  out=$(bash "$FOLD_SH" ${CLAUDE_USER_PROMPT_ARGS:-} 2>&1) || out="切換失敗"
 else
   out="找不到 $FOLD_SH"
 fi
 
 # reason 會顯示給使用者看，所以直接把 fold.sh 的輸出帶出去。
-# 用 jq 組 JSON，免得輸出裡有引號或換行時炸掉。
-if command -v jq >/dev/null 2>&1; then
-  jq -cn --arg r "$out" '{decision:"block", reason:$r}'
-else
-  printf '{"decision":"block","reason":"model-call"}\n'
-fi
+# 用 bash 組 JSON（Windows 執行時沒有 jq），自行跳脫反斜線、引號與控制字元，
+# 免得輸出裡有引號或換行時炸掉。
+bs='\' dq='"'
+# 取代內容要加引號：bash 5.2 起會把沒加引號的反斜線當成跳脫字元
+out=${out//"$bs"/"$bs$bs"}
+out=${out//"$dq"/"$bs$dq"}
+out=${out//$'\r'/}
+out=${out//$'\n'/"${bs}n"}
+out=${out//$'\t'/"${bs}t"}
+printf '{"decision":"block","reason":"%s"}\n' "$out"

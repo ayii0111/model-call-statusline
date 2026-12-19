@@ -1,0 +1,113 @@
+name: Windows
+
+on:
+  push:
+    branches: ['**']   # 不含 tag，避免發布時重跑
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [powershell, pwsh]   # Windows PowerShell 5.1 and PowerShell 7
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    env:
+      # 市場 repo 是私人的，CI 讀不到：改註冊一個同名的本機市場，內容就是這次推送的程式
+      PLUGINS_HYBRID_MARKET_READY: '1'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Parse all scripts
+        run: |
+          $bad = 0
+          foreach ($f in Get-ChildItem -Recurse -Filter *.ps1) {
+            $errs = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$errs)
+            foreach ($e in $errs) { Write-Host "$($f.Name): $e"; $bad++ }
+          }
+          if ($bad) { throw "$bad parse error(s)" }
+          foreach ($f in @('install.sh', 'uninstall.sh') + (Get-ChildItem statusline\*.sh | ForEach-Object { "statusline/$($_.Name)" })) {
+            & "$env:ProgramFiles\Git\bin\bash.exe" -n $f
+            if ($LASTEXITCODE) { throw "bash syntax error: $f" }
+          }
+
+      - name: Install Claude Code and register a local marketplace
+        run: |
+          $ErrorActionPreference = 'Stop'
+          npm install -g @anthropic-ai/claude-code
+          $m = "$env:RUNNER_TEMP\market"
+          New-Item -ItemType Directory -Force "$m\.claude-plugin" | Out-Null
+          Copy-Item -Recurse -Force .\mods "$m\mods"
+          $json = '{"name":"plugins-hybrid","owner":{"name":"ci"},"plugins":[{"name":"model-call","source":"./mods/model-call"},{"name":"stream-tap","source":"./mods/stream-tap"}]}'
+          [IO.File]::WriteAllText("$m\.claude-plugin\marketplace.json", $json)
+          claude plugin marketplace add $m
+          if ($LASTEXITCODE) { throw 'marketplace add failed' }
+
+      - name: Alone - install, render, /model-call-expand, uninstall
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bash = "$env:ProgramFiles\Git\bin\bash.exe"
+          $settings = "$HOME\.claude\settings.json"
+          $tool = "$HOME\.claude\statusline-model-call"
+          .\install.ps1
+          $list = claude plugin list --json | Out-String
+          foreach ($id in 'model-call@plugins-hybrid', 'stream-tap@plugins-hybrid') {
+            if (-not $list.Contains("`"$id`"")) { throw "$id not installed" }
+          }
+          $s = Get-Content $settings -Raw | ConvertFrom-Json
+          Write-Host "statusLine: $($s.statusLine.command) / $($s.statusLine.refreshInterval)"
+          if ($s.statusLine.command -notmatch 'statusline-model-call/model-call-view.sh') { throw 'statusLine not set' }
+          if ($s.statusLine.refreshInterval -ne 1) { throw 'refreshInterval should be 1 when alone' }
+
+          # no view file yet -> fallback row
+          $out = '{"session_id":"s1"}' | & $bash -c $s.statusLine.command | Out-String
+          if ($out -notmatch 'model-call') { throw "fallback not shown: $out" }
+          # a view file as the mod writes it (fields separated by 0x1f)
+          New-Item -ItemType Directory -Force "$tool\view" | Out-Null
+          $u = [char]0x1f
+          [IO.File]::WriteAllText("$tool\view\s1.tsv", "PRE${u}main${u}POST${u}10${u}4${u}220;223;228`n", (New-Object Text.UTF8Encoding $false))
+          $out = '{"session_id":"s1"}' | & $bash -c $s.statusLine.command | Out-String
+          if ($out -notmatch 'PRE.*main.*POST') { throw "view row not rendered: $out" }
+
+          # /model-call-expand hook: valid JSON that blocks, and fold file written
+          $env:CLAUDE_USER_PROMPT_ARGS = 'expand'
+          $hook = ($s.hooks.UserPromptExpansion | Where-Object matcher -eq 'model-call-expand').hooks[0].command
+          $j = '{}' | & $bash -c $hook | Out-String | ConvertFrom-Json
+          Remove-Item Env:CLAUDE_USER_PROMPT_ARGS
+          if ($j.decision -ne 'block') { throw 'hook did not block' }
+          if ((Get-Content "$tool\fold" -Raw) -notmatch 'expanded') { throw 'fold not written' }
+
+          .\install.ps1   # second run updates
+          if (@((Get-Content $settings -Raw | ConvertFrom-Json).hooks.UserPromptExpansion).Count -ne 1) { throw 'hook duplicated' }
+          .\uninstall.ps1
+          $s = Get-Content $settings -Raw | ConvertFrom-Json
+          if ($s.statusLine) { throw 'statusLine not removed' }
+          if ($s.hooks.UserPromptExpansion) { throw 'hook not removed' }
+          if ((claude plugin list --json | Out-String) -match '@plugins-hybrid') { throw 'mods not removed' }
+          if (-not (Test-Path "$tool\config.sh")) { throw 'config should be kept' }
+          if (Test-Path "$tool\bin") { throw 'bin not removed' }
+
+      - name: With a stand-in for buty-statusline (its repo is private)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $settings = "$HOME\.claude\settings.json"
+          $wrapper = "$HOME\.claude\statusline-wrapper.sh"
+          $s = Get-Content $settings -Raw | ConvertFrom-Json
+          $s | Add-Member -Force statusLine ([pscustomobject]@{ type = 'command'; command = 'bash "C:/x/.claude/buty-statusline/statusline.sh"'; refreshInterval = 0 })
+          [IO.File]::WriteAllText($settings, ($s | ConvertTo-Json -Depth 20))
+          .\install.ps1
+          $s = Get-Content $settings -Raw | ConvertFrom-Json
+          if ($s.statusLine.command -notmatch 'statusline-wrapper.sh') { throw 'wrapper not used' }
+          if ($s.statusLine.refreshInterval -ne 0) { throw 'refreshInterval belongs to buty and should stay 0' }
+          $runs = @(Get-Content $wrapper | Where-Object { $_ -like 'run *' })
+          if ($runs.Count -ne 2 -or $runs[0] -notmatch 'buty-statusline' -or $runs[1] -notmatch 'statusline-model-call') { throw 'wrapper rows wrong' }
+          .\uninstall.ps1
+          $runs = @(Get-Content $wrapper | Where-Object { $_ -like 'run *' })
+          if ($runs.Count -ne 1 -or $runs[0] -notmatch 'buty-statusline') { throw 'only the buty row should remain' }
+          if ((Get-Content $settings -Raw | ConvertFrom-Json).statusLine.refreshInterval -ne 0) { throw 'refreshInterval should still be 0' }

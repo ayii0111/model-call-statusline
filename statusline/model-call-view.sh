@@ -28,7 +28,8 @@ fallback() {
 }
 
 # 讀 stdin 到結尾（read 是內建，不像 $(cat) 要開程序）；用正規表示式取 session_id，不用 jq
-IFS= read -r -d '' input
+# -t 5：Git Bash（MSYS2）上管線的 EOF 偶爾不會到，避免卡住
+IFS= read -t 5 -r -d '' input
 re='"session_id"[[:space:]]*:[[:space:]]*"([^"]+)"'
 [[ $input =~ $re ]] || { fallback; exit 0; }
 VIEW="$VIEW_DIR/${BASH_REMATCH[1]}.tsv"
