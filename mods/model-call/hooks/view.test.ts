@@ -20,14 +20,17 @@ test('累計列：檔案數而不是次數，沒用到的不顯示', () => {
   t.use.web = ['WebSearch', 'curl']
   t.use.skill = ['zsh-rule']
   t.use.mcp = ['notion']
-  t.use.bash = { calls: 9, progs: ['git', 'curl', 'docker'], hosts: [], reads: ['/c'], news: ['/d'], mods: [], dels: [] }
+  t.use.bash = { calls: 9, acts: ['git', 'curl', 'git commit', 'docker', 'git push'], searches: ['/s'], hosts: [], reads: ['/c'], news: ['/d'], mods: [], dels: [] }
   expect(plainLine(headLine(t, DEFAULTS), 200)).toBe(
-    '⏵⏵ Edit×2檔 Bash約讀×1檔 Bash增×1檔 │ Web: WebSearch curl │ Run: git docker │ Skills: zsh-rule │ MCPs: notion')
+    '⏵⏵ Edit×2檔 Bash約讀×1檔 Bash查×1處 Bash增×1檔 │ Web: WebSearch curl │ Run: git(commit push) docker │ Skills: zsh-rule │ MCPs: notion')
   // 沒上網就沒有 Web 區塊
   const only = turn()
   only.use.edit = ['/a']
   expect(plainLine(headLine(only, DEFAULTS), 200)).toBe('⏵⏵ Edit×1檔')
   expect(plainLine(headLine(turn({ isRunning: false }), DEFAULTS), 200)).toBe('⏵⏵ model-call')
+  const script = turn()
+  script.use.bash.calls = 1
+  expect(plainLine(headLine(script, DEFAULTS), 200)).toBe('⏵⏵ Run: script')
 })
 
 test('什麼算上網查資料', () => {

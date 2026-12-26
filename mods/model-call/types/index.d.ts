@@ -72,7 +72,8 @@ export type Use = {
   agent: string[]
   bash: {
     calls: number
-    progs: string[]
+    acts: string[]      // 「程式 動作」，見 bash-parse
+    searches: string[]  // 搜尋或列出的目錄
     hosts: string[]
     reads: string[]
     news: string[]   // 新增

@@ -14,12 +14,13 @@ export type BashFacts = {
   webs: string[]         // 連到外部網址的程式（curl、wget、帶網址參數的腳本）
   isOnline: boolean      //會連網（curl、git push、npm install、gh…）
   progs: string[]        // 其餘執行的程式（git、docker、python3…）
+  acts: string[]         // 給人看的「程式 動作」：git push、docker up；純查看只留程式名，跑腳本的不列
   isOpaque: boolean      // 有內部行為看不到的程式
   unresolved: number     // 展不開的路徑數
 }
 
 type Word = { text: string; isDynamic: boolean; isQuoted: boolean }
-type Cmd = { words: Word[]; redirs: { op: string; target: Word }[] }
+type Cmd = { words: Word[]; redirs: { op: string; target: Word }[]; hasStdin?: boolean }
 
 // 迴圈變數有多個值時，先在字裡留記號，組完路徑再展開
 const MARK = '\u0000'
@@ -134,7 +135,12 @@ function tokenize(src: string, out: Cmd[], vars: Map<string, string[]>, funcs: S
       cur = null
       i = src.indexOf(')', i) + 1
     } else if (c === ' ' || c === '\t' || c === '\r') { endWord(); i++ }
-    else if (c === ';' || c === '|' || c === '(' || c === ')') { endCmd(); i++ }
+    else if (c === '|') {
+      endCmd()
+      if (src[i + 1] === '|') i += 2
+      // 前面有管線：沒指定檔案時讀的是管線，不是檔案
+      else { i += src[i + 1] === '&' ? 2 : 1; cmd.hasStdin = true }
+    } else if (c === ';' || c === '(' || c === ')') { endCmd(); i++ }
     else if (c === '&') {
       const m = /^&>>?/.exec(src.slice(i, i + 3))
       if (m) { endWord(); redir = m[0].slice(1); i += m[0].length }
@@ -202,6 +208,9 @@ const VALUE_OPTS: Record<string, Set<string>> = {
   curl: words('-H -d -X -o -u -A -e -F -T -w -m -b -c -x --data --data-raw --data-binary --data-urlencode --header --request --output --user --max-time '
     + '--connect-timeout --retry --retry-delay --write-out --form --form-string --json --url --cookie --user-agent --resolve --cacert'),
   wget: words('-O -P -o --output-document --header --timeout --tries'), timeout: words('-s -k'), gtimeout: words('-s -k'),
+  git: words('-C -c --git-dir --work-tree -m -F'), docker: words('-H --context -f -p --file --project-name --profile --env-file --project-directory'),
+  npm: words('--prefix -w -C --workspace'), pnpm: words('-C --filter -F'), gh: words('-R --repo'), go: words('-C'),
+  npx: words('-p --package'), uv: words('--with -p --python --directory --project'), uvx: words('--with --from -p --python'),
   xargs: words('-I -n -P -L -d'), env: words('-u'), nice: words('-n'), sudo: words('-u'), cp: words('-t'), mv: words('-t'), touch: words('-t -d -r'),
 }
 const NO_OPTS = new Set<string>()
@@ -217,6 +226,52 @@ const GIT_CHANGES = /^(checkout|restore|reset|stash|merge|rebase|pull|apply|clon
 const LOCAL_HOST = /^(localhost|127\.|0\.0\.0\.0|\[|host\.docker\.internal|192\.168\.|10\.|[^.]+$)/
 
 const base = (p: string) => p.split('/').pop() ?? p
+
+// ============================================================
+// 動作：git push、docker up、npm test
+// ============================================================
+// 只負責跑腳本，名稱本身沒有資訊；跑了什麼看當前步驟的說明
+const INTERPRETERS = /^(python[\d.]*|node|deno|bash|sh|zsh|perl|ruby|php)$/
+// 純查看的動作不列，只留程式名；git add 幾乎都跟著 commit，也不列
+const VIEW_ONLY: Record<string, Set<string>> = {
+  git: words('add check-attr fsck status log diff show rev-parse ls-files ls-remote ls-tree blame describe shortlog cat-file rev-list merge-base grep reflog check-ignore '
+    + 'for-each-ref symbolic-ref name-rev show-ref count-objects help version diff-tree var'),
+  docker: words('ps images logs inspect stats version info top port events ls config history'),
+  npm: words('ls list view outdated why config prefix root bin help'), pnpm: words('ls list view outdated why config'), yarn: words('list info why config'),
+  gh: words('view list status checks diff watch search'),
+  brew: words('list info search config doctor deps outdated --prefix'), pip: words('list show freeze'), pip3: words('list show freeze'),
+  go: words('version env list doc'), cargo: words('tree search metadata'), uv: words('version tree'),
+}
+VIEW_ONLY.bun = VIEW_ONLY.npm!
+// 有沒有帶名稱決定是查看還是更動：git branch 與 git branch x
+const GIT_BOTH = words('branch tag remote config stash worktree notes submodule')
+
+// 回傳動作；'' = 只列程式名；null = 整個不列
+function actionOf(prog: string, args: string[], rest: string[]): string | null {
+  if (prog === 'sleep') return null
+  if (INTERPRETERS.test(prog)) {
+    // python -m pytest 跑的是有名字的工具
+    const m = /^python/.test(prog) ? rest.indexOf('-m') : -1
+    return m >= 0 && /^[\w.-]+$/.test(rest[m + 1] ?? '') ? rest[m + 1]! : null
+  }
+  const isName = (s: string | undefined): s is string => s !== undefined && /^[a-z][\w:-]*$/.test(s)
+  if (prog === 'npx' || prog === 'uvx' || prog === 'bunx') return /^@?[a-z][\w./@-]*$/.test(args[0] ?? '') ? args[0]! : ''
+  const views = VIEW_ONLY[prog]
+  if (!views) return ''
+  let [sub, next] = args
+  if (prog === 'docker' && ['compose', 'container', 'image', 'volume', 'network', 'system'].includes(sub ?? '')) sub = next
+  else if (/^(npm|pnpm|yarn|bun)$/.test(prog) && sub === 'run') sub = next
+  // gh 的動作是兩個字：pr create
+  else if (prog === 'gh' && isName(sub) && sub !== 'api' && isName(next)) return views.has(next) ? '' : `${sub}-${next}`
+  if (prog === 'bun' && !isName(sub)) return null   // bun x.ts 是在跑腳本
+  if (!isName(sub) || views.has(sub)) return ''
+  if (prog === 'git' && GIT_BOTH.has(sub)) {
+    if (sub === 'stash') return next === 'list' || next === 'show' ? '' : sub
+    if (sub === 'config') return args.length <= 2 || rest.some(r => r.startsWith('--get') || r === '--list' || r === '-l') ? '' : sub
+    return next === undefined || /^(list|show|get-url|status)$/.test(next) || rest.some(r => /^(-l|--list|--contains|--merged|--show-current)$/.test(r)) ? '' : sub
+  }
+  return sub
+}
 
 function operands(rest: Word[], prog: string): { args: Word[]; opts: Map<string, Word | null> } {
   const takes = VALUE_OPTS[prog] ?? NO_OPTS
@@ -239,7 +294,7 @@ function operands(rest: Word[], prog: string): { args: Word[]; opts: Map<string,
 }
 
 export function parseBash(command: string, cwd = '', home = ''): BashFacts {
-  const f: BashFacts = { reads: [], searches: [], writes: [], deletes: [], hosts: [], webs: [], isOnline: false, progs: [], isOpaque: false, unresolved: 0 }
+  const f: BashFacts = { reads: [], searches: [], writes: [], deletes: [], hosts: [], webs: [], isOnline: false, progs: [], acts: [], isOpaque: false, unresolved: 0 }
   const cmds: Cmd[] = []
   const vars = new Map<string, string[]>()
   if (home) vars.set('HOME', [home])
@@ -326,6 +381,8 @@ export function parseBash(command: string, cwd = '', home = ''): BashFacts {
       const isRecursive = prog === 'rg' || prog === 'ag' || has(/^-[a-zA-Z]*[rR]|^--recursive/)
       // 遞迴搜尋時，有副檔名的當檔案，其餘當目錄
       for (const a of files) put(isRecursive && !/\.\w+$/.test(a.text) ? f.searches : f.reads, a)
+      // 沒指定範圍就是搜目前目錄
+      if (files.length === 0 && isRecursive && !c.hasStdin && !isPiped && dir) add(f.searches, dir)
       if (isPiped) f.unresolved++
     } else if (LISTERS.has(prog)) {
       const cut = rest.findIndex(w => /^[-(!]/.test(w.text))
@@ -351,6 +408,7 @@ export function parseBash(command: string, cwd = '', home = ''): BashFacts {
       if (isPiped) f.unresolved++
     } else if (prog === 'curl' || prog === 'wget') {
       add(f.progs, prog)
+      add(f.acts, prog)
       for (const w of [...args, opts.get('--url')]) {
         if (!w) continue
         const host = /^(?:https?:\/\/)?([^/:?#\s$]+)/i.exec(w.text)?.[1]
@@ -370,6 +428,8 @@ export function parseBash(command: string, cwd = '', home = ''): BashFacts {
         // git clone 網址之類是取程式碼，不算上網查資料
         if (!TRANSPARENT.has(prog)) add(f.webs, prog)
       }
+      const act = actionOf(prog, args.map(a => (a.isDynamic ? '' : a.text)), rest.map(w => w.text))
+      if (act !== null) add(f.acts, act === '' ? prog : `${prog} ${act}`)
       const sub = args.find(a => /^[a-z][\w-]*$/.test(a.text))?.text ?? ''
       if (ONLINE_ALWAYS.has(prog) || ONLINE_SUB[prog]?.test(sub)) f.isOnline = true
       if (!TRANSPARENT.has(prog) || (prog === 'git' && GIT_CHANGES.test(sub))) f.isOpaque = true

@@ -30,6 +30,19 @@ function few(items: string[], max: number): string[] {
   return items.length <= max ? items : [...items.slice(0, max), `+${items.length - max}`]
 }
 
+// 同一個程式只出現一次，動作收在括號裡：git(commit push) docker(up)
+export function groupActs(acts: string[], web: string[]): string[] {
+  const by = new Map<string, string[]>()
+  for (const a of acts) {
+    const [prog = '', ...rest] = a.split(' ')
+    if (web.includes(prog)) continue
+    const list = by.get(prog) ?? []
+    if (rest.length > 0) list.push(rest.join(' '))
+    by.set(prog, list)
+  }
+  return [...by].map(([prog, list]) => (list.length > 0 ? `${prog}(${few(list, 4).join(' ')})` : prog))
+}
+
 export function headLine(t: Turn | null, C: Config): Line {
   const line: Line = [['⏵⏵', C.prefix], [' ', C.dim]]
   if (t === null) return [...line, ['model-call', C.dim]]
@@ -40,17 +53,18 @@ export function headLine(t: Turn | null, C: Config): Line {
 
   // 本地檔案：每個工具動到幾個檔案（同一檔只算一次）
   const files: Line = []
-  const file = (name: string, n: number, color = colorAt(0)) => {
+  const file = (name: string, n: number, color = colorAt(0), unit = '檔') => {
     if (n === 0) return
     if (files.length > 0) files.push([' ', C.dim])
-    files.push([name, color], [TIMES, C.dim], [`${n}檔`, C.main])
+    files.push([name, color], [TIMES, C.dim], [`${n}${unit}`, C.main])
   }
   file('Edit', u.edit.length)
   file('Write', u.write.length)
   file('Read', u.read.length)
   // 讀檔是從指令文字推測的，腳本內部讀了什麼看不到，所以標「約」
   file('Bash約讀', b.reads.length)
-  file('Bash改', b.mods.length)
+  file('Bash查', b.searches.length, colorAt(0), '處')
+  file('Bash改',b.mods.length)
   file('Bash增', b.news.length)
   file('Bash刪', b.dels.length)
   for (const n of u.others.filter(x => FINDERS.includes(x))) files.push(...(files.length > 0 ? [[' ', C.dim]] as Line : []), [n, colorAt(0)])
@@ -59,12 +73,14 @@ export function headLine(t: Turn | null, C: Config): Line {
   // 上網依第一次使用的順序排列；沒有就整區不顯示
   const rest: [string, string[]][] = [
     ['Web: ', u.web],
-    ['Run: ',few([...b.progs.filter(p => !u.web.includes(p)), ...u.others.filter(x => !FINDERS.includes(x))], 5)],
+    ['Run: ',few([...groupActs(b.acts, u.web),...u.others.filter(x => !FINDERS.includes(x))], 5)],
     ['Skills: ', u.skill], ['MCPs: ', u.mcp], ['Agents: ', u.agent],
   ]
   rest.forEach(([label, items], i) => {
     if (items.length > 0) groups.push([[label, C.dim], [items.join(' '), colorAt(i + 1)]])
   })
+  // 整輪只跑了腳本：至少說明有執行東西，不要看起來像什麼都沒做
+  if (groups.length === 0 && b.calls > 0) groups.push([['Run: ', C.dim], ['script', colorAt(2)]])
   if (groups.length === 0) return [...line, [t.isRunning ? '…' : 'model-call', C.dim]]
   groups.forEach((g, i) => {
     if (i > 0) line.push([' │ ', C.sep])

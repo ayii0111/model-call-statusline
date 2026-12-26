@@ -41,6 +41,21 @@ test('看不到的就老實說看不到', () => {
   expect(parse('cat a.md').isOpaque).toBe(false)
 })
 
+test('動作：會更動的列出來，純查看只留程式名，跑腳本的不列', () => {
+  expect(parse('git status; git -C /r log | head; git add .; git commit -m "git push"; git push -q').acts).toEqual(['git', 'git commit', 'git push'])
+  expect(parse('git branch -a; git branch x; git stash list; git tag -a v1 -m hi').acts).toEqual(['git', 'git branch', 'git tag'])
+  expect(parse('docker compose -f a.yml up -d; docker ps; docker compose exec db psql').acts).toEqual(['docker up', 'docker', 'docker exec'])
+  expect(parse('npm run build --silent; npm test; npx -y tsc -p .').acts).toEqual(['npm build', 'npm test', 'npx tsc'])
+  expect(parse('gh pr create --title x; gh run list; gh api user').acts).toEqual(['gh pr-create', 'gh', 'gh api'])
+  expect(parse('python3 a.py; node b.js; sleep 3; bash install.sh; python -m pytest -q').acts).toEqual(['python pytest'])
+})
+
+test('搜尋的目錄：沒指定就是目前目錄，接在管線後面的不算', () => {
+  expect(parse('rg foo; find src -name x; ls /etc').searches).toEqual(['/w', '/w/src', '/etc'])
+  expect(parse('cat a.md | rg foo').searches).toEqual([])
+  expect(parse('false || rg foo').searches).toEqual(['/w'])
+})
+
 test('指令裡自訂的函式不算程式', () => {
   expect(parse('dump(){ docker ps; }; dump x').progs).toEqual(['docker'])
 })

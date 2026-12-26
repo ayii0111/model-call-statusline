@@ -5,7 +5,7 @@ import type { Fails, SlowKind, Use } from '../types'
 
 export const emptyUse = (): Use => ({
   edit: [], write: [], read: [], web: [], others: [], mcp: [], skill: [], agent: [],
-  bash: { calls: 0, progs: [], hosts: [], reads: [], news: [], mods: [], dels: [] },
+  bash: { calls: 0, acts: [], searches: [], hosts: [], reads: [], news: [], mods: [], dels: [] },
 })
 
 export const add = (list: string[], v: string) => { if (v !== '' && !list.includes(v)) list.push(v) }
@@ -47,6 +47,8 @@ export function addBash(u: Use, f: BashFacts, before: Map<string, boolean>, afte
     add(b.dels, p)
   }
   if (!isError) for (const p of f.reads) if (!isTemp(p)) add(b.reads, p)
+  // 搜尋沒找到也會回報失敗（grep 結束碼 1），但確實查過了
+  for (const p of f.searches) if (!isTemp(p)) add(b.searches, p)
   for (const p of f.writes) {
     if (before.get(p) === false && after.get(p) === true) created(p)
     else if (before.get(p) === true && after.get(p) === true && !isError) changed(p)
