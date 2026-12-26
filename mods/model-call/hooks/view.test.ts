@@ -27,7 +27,7 @@ test('累計列：檔案數而不是次數，沒用到的不顯示', () => {
   t.use.bash = { calls: 9, acts: ['git', 'curl', 'git commit', 'docker', 'git push'], searches: ['/s'], hosts: [], reads: ['/c'], news: ['/d'], mods: [], dels: [],
     cmds: [{ name: 'grep', kind: 'read', files: ['/c'], dirs: ['/s'] }, { name: 'cat', kind: 'read', files: [], dirs: [] }, { name: 'echo>', kind: 'write', files: ['/d'], dirs: [] }] }
   expect(plainLine(headLine(t, DEFAULTS), 200)).toBe(
-    '⏵⏵ model-call  Files: Write[echo>×1檔] Edit×2檔 Read[grep×1檔1處 cat] │ Web: WebSearch curl │ Run: git(commit push) docker │ Skills: zsh-rule │ MCPs: notion')
+    '⏵⏵ model-call  Files: Read[grep×1檔1處 cat] Write[echo>×1檔] Edit×2檔 │ Web: WebSearch curl │ Run: git(commit push) docker │ Skills: zsh-rule │ MCPs: notion')
   // 沒上網就沒有 Web 區塊
   const only = turn()
   only.use.edit = ['/a']
@@ -79,7 +79,24 @@ test('檔案分四類，同類的指令收在括號裡，讀取超過 4 個才�
   u.others = ['Grep']
   u.bash.cmds = [c('ls', 'read', [], ['/x', '/y']), c('grep', 'read', ['/a'], ['/x', '/y']), c('cat', 'read', ['/a']), c('fd', 'read', [], ['/x']), c('head', 'read', ['/a']),
     c('sed -i', 'edit', ['/a', '/b']), c('rm', 'delete', ['/c'])]
-  expect(plainLine(useLine(u, DEFAULTS), 200)).toBe('  Files: Edit×1檔[sed -i×2檔] Delete[rm×1檔] Read×1檔[Grep ls×2處 grep×1檔2處 cat×1檔 +2]')
+  expect(plainLine(useLine(u, DEFAULTS), 200)).toBe('  Files: Read×1檔[Grep ls×2處 grep×1檔2處 cat×1檔 +2] Edit×1檔[sed -i×2檔] Delete[rm×1檔]')
+})
+
+test('第一列太長時折成兩列，在區塊或類別之間折；沒有空位就維持一列', () => {
+  const t = turn()
+  t.use.read = ['/a']
+  t.use.edit = ['/a']
+  t.use.bash.cmds = [{ name: 'cat', kind: 'read', files: ['/a'], dirs: [] }, { name: 'ls', kind: 'read', files: [], dirs: ['/'] }]
+  t.use.web = ['WebSearch']
+  t.use.skill = ['zsh-rule']
+  const head = headLine(t, DEFAULTS)
+  const at = (cols: number, room = 4) => stackView({ head, past: [], agent: null, row: [['r', '']], alert: null }, room, cols).map(l => plainLine(l, cols))
+  expect(at(200)).toEqual(['⏵⏵ model-call  Files: Read×1檔[cat×1檔 ls×1處] Edit×1檔 │ Web: WebSearch │ Skills: zsh-rule', 'r'])
+  expect(at(80)).toEqual(['⏵⏵ model-call  Files: Read×1檔[cat×1檔 ls×1處] Edit×1檔 │ Web: WebSearch', '                Skills: zsh-rule'.slice(1), 'r'])
+  // 光是檔案就放不下：折在類別之間，不會折在方括號裡
+  expect(at(54)[0]).toBe('⏵⏵ model-call  Files: Read×1檔[cat×1檔 ls×1處]')
+  expect(at(54)[1]).toMatch(/^ {15}Edit×1檔 │ Web/)
+  expect(at(80, 2)).toHaveLength(2)
 })
 
 test('保存的只有最近一輪且有大小上限；還原後沒有還在跑的東西', () => {

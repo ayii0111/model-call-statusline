@@ -382,10 +382,10 @@ export const register: Register = on => {
     const below = await next({ ...e, props: { ...e.props, text: kept.length > 0 ? kept.join('\n') : null } })
     const view = await read($, viewAtom)
     if (view === null) return below
-    const lines = stackView(view, e.props.maxRows - (e.props.isManaged ? 0 : kept.length))
+    const cols = Math.max(20, e.props.columns - 2)
+    const lines = stackView(view, e.props.maxRows - (e.props.isManaged ? 0 : kept.length), cols)
     if (lines.length === 0) return below
     const { Box, Text } = $.ui.resolve(e)
-    const cols = Math.max(20, e.props.columns - 2)
     return (
       <Box flexDirection="column">
         {below}

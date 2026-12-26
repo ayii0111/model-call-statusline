@@ -1,11 +1,11 @@
 // 組出要顯示的各列。狀態列與 /calls 共用紀錄列的排版。
 //
-//   ⏵⏵ model-call  Files: Edit×3檔[sed -i×1檔] Read[cat×4檔 grep×2處] │ Web: curl │ Run: git  ← 本輪累計
+//   ⏵⏵ model-call  Files: Read[cat×4檔 grep×2處] Edit×3檔[sed -i×1檔] │ Web: curl │ Run: git  ← 本輪累計
 //   ● Bash  啟動資料庫容器  ·  48s                                                             ← 當前步驟
 //   ✘ Bash docker 連續失敗 3 次：port already in use                                           ← 需要注意的事
 
 import type { Config } from './config'
-import { fmt, kchars, truncw } from './layout'
+import { dwidth, fmt, kchars, truncw } from './layout'
 import { ASKS_USER, slowLevel, toolLabel } from './usage'
 import type { CmdKind, HistItem, Line, SlowKind, Turn, Use, View } from '../types'
 
@@ -78,7 +78,7 @@ export function useLine(u: Use, C: Config): Line {
   // 名稱用區塊的顏色，標籤與數字一律暗灰，不搶區塊的顏色。
   const nextColor = () => C.palette[groups.length % Math.max(1, C.palette.length)] ?? C.tool
 
-  // 本地檔案：分新增、修改、刪除、讀取四類，同類的 Bash 指令收在方括號裡。
+  // 本地檔案：分讀取、新增、修改、刪除四類，同類的 Bash 指令收在方括號裡。
   // 括號外是內建工具動到的檔案數，括號內是各指令的（同一檔只算一次）。
   const files: Line = []
   const fileColor = nextColor()
@@ -99,11 +99,12 @@ export function useLine(u: Use, C: Config): Line {
     })
     files.push([inner.length > max ? ` +${inner.length - max}]` : ']', C.dim])
   }
-  // 會更動檔案的在前並全部列出；讀取的括號內最多 4 個
+  // 次序固定：先讀才寫是正常流程，有沒有讀檔也最重要，所以讀取放第一；刪除放最後。
+  // 讀取的括號內最多 4 個，會更動檔案的全部列出
+  group('Read', u.read.length, 'read', 4, u.others.filter(x => FINDERS.includes(x)))
   group('Write', u.write.length, 'write')
   group('Edit', u.edit.length, 'edit')
   group('Delete', 0, 'delete')
-  group('Read', u.read.length, 'read', 4, u.others.filter(x => FINDERS.includes(x)))
   if (files.length > 0) groups.push(files)
 
   // 上網依第一次使用的順序排列；沒有就整區不顯示
@@ -265,15 +266,36 @@ export function buildView(t: Turn | null, row: Row | null, C: Config, isExpanded
   return { head: headLine(t, C), past, agent: agentLine(t, C, now), row: row && C.showInflight ? rowLine(row, C, now) : null, alert }
 }
 
-// 依可用列數取捨，由上到下排好
-export function stackView(v: View, room: number): Line[] {
+// 第一列放不下時折成兩列：優先在區塊之間折；第一個區塊就放不下，才在檔案的類別之間折。
+// 第二列對齊名稱後面，還是放不下就由排版截斷。
+export function splitHead(l: Line, cols: number): Line[] {
+  let width = 0, depth = 0, atGroup = -1, atKind = -1
+  l.forEach(([text], i) => {
+    if (width <= cols && i > 1) {
+      if (text === ' │ ') atGroup = i
+      else if (text === ' ' && depth === 0) atKind = i
+    }
+    if (text === '[') depth++
+    else if (depth > 0 && text.endsWith(']')) depth--
+    width += dwidth(text)
+  })
+  const at = atGroup > 0 ? atGroup : atKind
+  if (width <= cols || at < 0) return [l]
+  const indent = dwidth(l[0]![0]) + 2
+  return [l.slice(0, at), [[' '.repeat(indent), l[at]![1]], ...l.slice(at + 1)]]
+}
+
+// 依可用列數取捨，由上到下排好。第一列只有在還有空位時才折成兩列，不擠掉其他列
+export function stackView(v: View, room: number, cols = Infinity): Line[] {
   if (room < 1) return []
   const row = room >= 2 ? v.row : null
   const alert = room >= (row ? 3 : 2) ? v.alert : null
   let left = room - 1 - (row ? 1 : 0) - (alert ? 1 : 0)
   const agent = left > 0 ? v.agent : null
   if (agent) left--
-  return [v.head, ...(left > 0 ? v.past.slice(-left) : []), ...(agent ? [agent] : []), ...(row ? [row] : []), ...(alert ? [alert] : [])]
+  const head = left > 0 ? splitHead(v.head, cols) : [v.head]
+  left -= head.length - 1
+  return [...head, ...(left > 0 ? v.past.slice(-left) : []), ...(agent ? [agent] : []), ...(row ? [row] : []), ...(alert ? [alert] : [])]
 }
 
 // ============================================================
