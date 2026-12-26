@@ -35,6 +35,21 @@ test('累計列：檔案數而不是次數，沒用到的不顯示', () => {
   expect(plainLine(headLine(script, DEFAULTS), 200)).toBe('⏵⏵ model-call  Run: script')
 })
 
+test('區塊顏色依出現順序取色盤，標籤與數字用暗灰', () => {
+  const colorOf = (l: ReturnType<typeof headLine>, text: string) => l.find(s => s[0] === text)?.[1]
+  const P = DEFAULTS.palette
+  const t = turn()
+  t.use.edit = ['/a']
+  t.use.skill = ['zsh-rule']
+  t.use.mcp = ['notion']
+  const l = headLine(t, DEFAULTS)
+  expect([colorOf(l, 'Edit'), colorOf(l, 'zsh-rule'), colorOf(l, 'notion')]).toEqual([P[0], P[1], P[2]])
+  expect([colorOf(l, '×1檔'), colorOf(l, 'Skills: ')]).toEqual([DEFAULTS.dim, DEFAULTS.dim])
+  // 沒有檔案區塊時，後面的往前遞補
+  t.use.edit = []
+  expect(colorOf(headLine(t, DEFAULTS), 'zsh-rule')).toBe(P[0])
+})
+
 test('什麼算上網查資料', () => {
   const bash = (c: string) => webTools('Bash', parseBash(c, '/w'))
   expect(bash('curl -s https://example.com')).toEqual(['curl'])

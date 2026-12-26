@@ -50,25 +50,28 @@ export function headLine(t: Turn | null, C: Config): Line {
   const u = t.use
   const b = u.bash
   const groups: Line[] = []
-  const colorAt = (i: number) => C.palette[i % Math.max(1, C.palette.length)] ?? C.tool
+  // 區塊顏色依「實際出現的順序」由前往後取，不綁定類別，相鄰的區塊才會用到色盤裡相鄰的顏色。
+  // 名稱用區塊的顏色，標籤與數字一律暗灰，不搶區塊的顏色。
+  const nextColor = () => C.palette[groups.length % Math.max(1, C.palette.length)] ?? C.tool
 
   // 本地檔案：每個工具動到幾個檔案（同一檔只算一次）
   const files: Line = []
-  const file = (name: string, n: number, color = colorAt(0), unit = '檔') => {
+  const fileColor = nextColor()
+  const file = (name: string, n: number, unit = '檔') => {
     if (n === 0) return
     if (files.length > 0) files.push([' ', C.dim])
-    files.push([name, color], [TIMES, C.dim], [`${n}${unit}`, C.main])
+    files.push([name, fileColor], [`${TIMES}${n}${unit}`, C.dim])
   }
   file('Edit', u.edit.length)
   file('Write', u.write.length)
   file('Read', u.read.length)
   // 讀檔是從指令文字推測的，腳本內部讀了什麼看不到，所以標「約」
   file('Bash約讀', b.reads.length)
-  file('Bash查', b.searches.length, colorAt(0), '處')
+  file('Bash查', b.searches.length, '處')
   file('Bash改',b.mods.length)
   file('Bash增', b.news.length)
   file('Bash刪', b.dels.length)
-  for (const n of u.others.filter(x => FINDERS.includes(x))) files.push(...(files.length > 0 ? [[' ', C.dim]] as Line : []), [n, colorAt(0)])
+  for (const n of u.others.filter(x => FINDERS.includes(x))) files.push(...(files.length > 0 ? [[' ', C.dim]] as Line : []), [n, fileColor])
   if (files.length > 0) groups.push(files)
 
   // 上網依第一次使用的順序排列；沒有就整區不顯示
@@ -77,11 +80,10 @@ export function headLine(t: Turn | null, C: Config): Line {
     ['Run: ',few([...groupActs(b.acts, u.web),...u.others.filter(x => !FINDERS.includes(x))], 5)],
     ['Skills: ', u.skill], ['MCPs: ', u.mcp], ['Agents: ', u.agent],
   ]
-  rest.forEach(([label, items], i) => {
-    if (items.length > 0) groups.push([[label, C.dim], [items.join(' '), colorAt(i + 1)]])
-  })
+  for (const [label, items] of rest)
+    if (items.length > 0) groups.push([[label, C.dim], [items.join(' '), nextColor()]])
   // 整輪只跑了腳本：至少說明有執行東西，不要看起來像什麼都沒做
-  if (groups.length === 0 && b.calls > 0) groups.push([['Run: ', C.dim], ['script', colorAt(2)]])
+  if (groups.length === 0 && b.calls > 0) groups.push([['Run: ', C.dim], ['script', nextColor()]])
   groups.forEach((g, i) => {
     line.push(i > 0 ? [' │ ', C.sep] : ['  ', C.dim])
     line.push(...g)
