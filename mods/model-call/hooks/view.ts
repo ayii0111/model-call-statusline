@@ -34,6 +34,15 @@ function few(items: string[], max: number): string[] {
   return items.length <= max ? items : [...items.slice(0, max), `+${items.length - max}`]
 }
 
+// 只有名稱的集中在前、帶括號的在後，讀起來才不會一長一短地跳。
+// 放不下時先收掉只有名稱的：帶動作的才是真的改了東西
+function plainFirst(items: string[], max: number): string[] {
+  const acts = items.filter(x => x.includes('(')).slice(0, max)
+  const plain = items.filter(x => !x.includes('(')).slice(0, max - acts.length)
+  const hidden = items.length - acts.length - plain.length
+  return [...plain, ...acts, ...(hidden > 0 ? [`+${hidden}`] : [])]
+}
+
 // 同一個程式只出現一次，動作收在括號裡：git(commit push) docker(up)
 export function groupActs(acts: string[], web: string[]): string[] {
   const by = new Map<string, string[]>()
@@ -110,7 +119,7 @@ export function useLine(u: Use, C: Config): Line {
   // 上網依第一次使用的順序排列；沒有就整區不顯示
   const rest: [string, string[]][] = [
     ['Web: ', u.web],
-    ['Run: ',few([...groupActs(b.acts, u.web),...u.others.filter(x => !FINDERS.includes(x))], 5)],
+    ['Run: ', plainFirst([...groupActs(b.acts, u.web),...u.others.filter(x => !FINDERS.includes(x))], 5)],
     ['Skills: ', u.skill], ['MCPs: ', groupActs(u.mcp, [])], ['Agents: ', u.agent],
   ]
   for (const [label, items] of rest) {
@@ -119,7 +128,8 @@ export function useLine(u: Use, C: Config): Line {
     const color = nextColor()
     const g: Line = [[label, C.dim]]
     items.forEach((x, i) => {
-      if (i > 0) g.push([' ', C.dim])
+      // 相鄰的名稱同色，只隔空白會看成一個詞（claude uv），所以加逗號
+      if (i > 0) g.push([x.startsWith('+') ? ' ' : ', ', C.dim])
       const at = x.startsWith('+') ? 0 : x.indexOf('(')
       if (at !== 0) g.push([at < 0 ? x : x.slice(0, at), color])
       if (at >= 0) g.push([x.slice(at), C.dim])

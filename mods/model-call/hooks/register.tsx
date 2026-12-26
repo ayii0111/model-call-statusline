@@ -45,7 +45,7 @@ import { isLocked, parseMode, screenFile } from './clock'
 import type { TickMode } from './clock'
 import { DEFAULTS, parseConfig } from './config'
 import type { Config } from './config'
-import { keepable, restored } from './keep'
+import { keepable, mergeAborted, restored } from './keep'
 import { fitLine, hex, plainLine, tsvLine } from './layout'
 import { isOpen, panelSections } from './panel'
 import { add, detailOf, emptyUse, failKey, isNotRun, isTemp, markResult, reasonOf, slowKind, slowLevel, toolLabel, useEnd, useStart, webTools } from './usage'
@@ -201,6 +201,8 @@ const BLOCK_WINDOW_MS = 3000
 let blockedAt = 0
 // prompt.submit 開新一輪之前的樣子；turn.start 到了就清掉
 let beforeSubmit: { turn: Turn | null } | null = null
+// 用戶這次提問之前的紀錄；這一輪被中斷時用來救回，正常結束就丟掉
+let lastTurn: Turn | null = null
 
 // 擋下有兩種寫法：decision:"block"（block）與 continue:false（preventContinuation）。
 // 後者輸入框會清空，/code 就是用這種。
@@ -520,7 +522,9 @@ export const register: Register = on => {
       const now = Date.now()
       await update($, turnAtom, prev => {
         beforeSubmit = { turn: prev }
-        return e.origin?.kind === 'task-notification' ? wake(now, prev) : freshTurn(now, prev)
+        const isWake = e.origin?.kind === 'task-notification'
+        lastTurn = isWake ? null : prev
+        return isWake ? wake(now, prev) : freshTurn(now, prev)
       })
       startClock($)
       void publish($)
@@ -543,7 +547,10 @@ export const register: Register = on => {
   on('turn.complete', async ($, e, next) => {
     if (e.agentId === undefined) {
       stopClock()
+      const prev = lastTurn
+      lastTurn = null
       await mut($, t => {
+        if (e.isAborted && prev !== null) Object.assign(t, clone(mergeAborted(prev, t)))
         t.isRunning = false
         t.endedAt = Date.now()
         t.isAborted = e.isAborted

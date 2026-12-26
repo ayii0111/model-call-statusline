@@ -2,7 +2,7 @@
 // 引擎每輪寫進對話紀錄一次，所以只留最近一輪，並限制大小，不讓對話紀錄越來越肥。
 
 import { curTurn } from './view'
-import type { Turn } from '../types'
+import type { Turn, Use } from '../types'
 
 const KEEP_CHARS = 20_000
 const size = (v: unknown) => JSON.stringify(v).length
@@ -13,6 +13,37 @@ export function keepable(t: Turn): Turn | null {
   let left = size({ ...t, hist })
   while (left > KEEP_CHARS && hist.length > 0) left -= size(hist.shift()) + 1
   return left > KEEP_CHARS ? null : { ...t, hist }
+}
+
+// 這一輪被中斷：上一次的紀錄要留住。
+//   還沒動用任何工具（多半是誤送）→ 完全回到上一次的樣子
+//   已經動用了工具              → 併進上一次的累計，兩邊都看得到
+export function mergeAborted(prev: Turn, cur: Turn): Turn {
+  const items = curTurn(cur.hist)
+  const agents = [...prev.agents.filter(a => a.endedAt !== undefined && !cur.agents.some(x => x.id === a.id)), ...cur.agents]
+  // 還在背景跑的以現在為準，期間可能有的已經結束
+  if (!items.some(h => h.kind === 'tool') && cur.use.bash.calls === 0) return { ...prev, agents, bg: cur.bg, isRunning: false }
+  return { ...cur, startedAt: prev.startedAt, use: mergeUse(prev.use, cur.use), agents, hist: [...prev.hist, ...items] }
+}
+
+const union = (a: string[], b: string[]) => [...new Set([...a, ...b])]
+
+function mergeUse(a: Use, b: Use): Use {
+  const { cmds, calls, ...lists } = a.bash
+  const merged = cmds.map(c => ({ ...c }))
+  for (const c of b.bash.cmds) {
+    const same = merged.find(x => x.name === c.name && x.kind === c.kind)
+    if (same) { same.files = union(same.files, c.files); same.dirs = union(same.dirs, c.dirs) } else merged.push(c)
+  }
+  return {
+    edit: union(a.edit, b.edit), write: union(a.write, b.write), read: union(a.read, b.read), created: union(a.created, b.created),
+    web: union(a.web, b.web), others: union(a.others, b.others), mcp: union(a.mcp, b.mcp), skill: union(a.skill, b.skill), agent: union(a.agent, b.agent),
+    bash: {
+      calls: calls + b.bash.calls, cmds: merged,
+      acts: union(lists.acts, b.bash.acts), searches: union(lists.searches, b.bash.searches), hosts: union(lists.hosts, b.bash.hosts),
+      reads: union(lists.reads, b.bash.reads), news: union(lists.news, b.bash.news), mods: union(lists.mods, b.bash.mods), dels: union(lists.dels, b.bash.dels),
+    },
+  }
 }
 
 // 程序已經換過：當時還在跑的都不在了

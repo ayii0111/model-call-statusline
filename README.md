@@ -3,7 +3,7 @@
 A Claude Code status line add-on that shows what the model is doing in the current turn.
 
 ```
-⏵⏵ model-call  Files: Read×5檔[cat×4檔 grep×2處] Write×1檔 Edit×3檔[sed -i×1檔] Delete[rm×1檔] │ Web: WebSearch curl │ Run: git(commit push) docker(up) │ Skills: zsh-rule │ MCPs: notion
+⏵⏵ model-call  Files: Read×5檔[cat×4檔 grep×2處] Write×1檔 Edit×3檔[sed -i×1檔] Delete[rm×1檔] │ Web: WebSearch, curl │ Run: make, git(commit push), docker(up) │ Skills: zsh-rule │ MCPs: notion
 ● Bash  啟動資料庫容器  ·  48s
 ✘ Bash docker 連續失敗 3 次：port already in use
 ```
@@ -52,7 +52,7 @@ A Claude Code status line add-on that shows what the model is doing in the curre
 - 腳本內部讀了什麼、連到哪裡看不到。沒有 `Web:` 的意思是沒偵測到上網。
 - 狀態列不接受滑鼠點擊，收合成 `+N` 的項目要開面板看。
 - 只看得到 hook「擋下」，hook 自己執行出錯但沒擋的看不到。
-- 重開後 resume，會還原最後一次完成的回覆。回覆到一半就被關掉的那一輪、以及更早的 `/calls` 紀錄不會保留。
+- 重開後 resume 或 `/rewind`，會還原當時最後一次的回覆。中途按 Esc 中斷時，上一次的紀錄也會留著：還沒動用工具就回到上一次的樣子，動用過則併在一起。回覆到一半就被關掉的那一輪、以及更早的 `/calls` 紀錄不會保留。
 - 無法偵測 CLAUDE.md 的規則有沒有被遵循。
 
 設計與進度見 [docs/需求規格.md](docs/需求規格.md)。

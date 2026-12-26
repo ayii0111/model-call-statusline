@@ -55,7 +55,7 @@ test('檔案數、上網工具與 Bash 拆解顯示在第一列', async ($, on) 
   await $.tool.call({ tool: 'Bash', command: 'echo x > new.txt; echo y >> old.txt; cat b.md; git status' })
   await $.tool.call({ tool: 'WebSearch', query: 'x', mode: 'standard', agentId: 'a1' })
   const all = await s.lines()
-  expect(all.some(l => l.includes('⏵⏵ model-call  Files: Read[cat×1檔] Write[echo>×1檔] Edit×1檔[echo>×1檔] │ Web: WebFetch WebSearch(代理) │ Run: git'))).toBe(true)
+  expect(all.some(l => l.includes('⏵⏵ model-call  Files: Read[cat×1檔] Write[echo>×1檔] Edit×1檔[echo>×1檔] │ Web: WebFetch, WebSearch(代理) │ Run: git'))).toBe(true)
   // 腳本舊有的那一列要濾掉，並清空它讀的檔案
   expect(all.some(l => l.includes('model-call  -'))).toBe(false)
   expect(s.writes['/h/.claude/statusline-model-call/view/s1.tsv']).toBe('')
@@ -91,6 +91,35 @@ test('背景任務：啟動後顯示，收到結束通知才移除', async ($, o
   await $.turn.complete({ turnId: 't1', isAborted: false, answer: '' } as any)
   await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } } as any)
   expect((await s.lines()).some(l => l.includes('Run: npm'))).toBe(false)
+})
+
+test('這一輪被中斷時，上一次的紀錄留著', async ($, on) => {
+  on('prompt.submit', (_: unknown, e: any) => ({ text: e.text }))
+  const s = await setup($, on)
+  const ask = async (id: string) => {
+    await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } } as any)
+    await $.turn.start({ turnId: id, text: 'hi' })
+  }
+  const end = (id: string, isAborted: boolean) => $.turn.complete({ turnId: id, isAborted, answer: '' } as any)
+  const head = async () => (await s.lines()).find(l => l.startsWith('⏵⏵ model-call'))
+  await ask('t1')
+  await $.tool.call({ tool: 'Read', file_path: '/w/a.ts' })
+  await end('t1', false)
+  // 誤送後立刻取消：回到上一次的樣子
+  await ask('t2')
+  expect(await head()).toBe('⏵⏵ model-call')
+  await end('t2', true)
+  expect(await head()).toBe('⏵⏵ model-call  Files: Read×1檔')
+  // 動用過工具才中斷：併進上一次的累計
+  await ask('t3')
+  await $.tool.call({ tool: 'Read', file_path: '/w/b.ts' })
+  await $.tool.call({ tool: 'Bash', command: 'git push' })
+  await end('t3', true)
+  expect(await head()).toBe('⏵⏵ model-call  Files: Read×2檔 │ Run: git(push)')
+  // 正常完成的一輪照舊重新累計
+  await ask('t4')
+  await end('t4', false)
+  expect(await head()).toBe('⏵⏵ model-call')
 })
 
 test('面板：畫得出來，點標題會收合', async ($, on) => {

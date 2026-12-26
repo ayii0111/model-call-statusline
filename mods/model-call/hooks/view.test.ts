@@ -27,7 +27,7 @@ test('累計列：檔案數而不是次數，沒用到的不顯示', () => {
   t.use.bash = { calls: 9, acts: ['git', 'curl', 'git commit', 'docker', 'git push'], searches: ['/s'], hosts: [], reads: ['/c'], news: ['/d'], mods: [], dels: [],
     cmds: [{ name: 'grep', kind: 'read', files: ['/c'], dirs: ['/s'] }, { name: 'cat', kind: 'read', files: [], dirs: [] }, { name: 'echo>', kind: 'write', files: ['/d'], dirs: [] }] }
   expect(plainLine(headLine(t, DEFAULTS), 200)).toBe(
-    '⏵⏵ model-call  Files: Read[grep×1檔1處 cat] Write[echo>×1檔] Edit×2檔 │ Web: WebSearch curl │ Run: git(commit push) docker │ Skills: zsh-rule │ MCPs: notion')
+    '⏵⏵ model-call  Files: Read[grep×1檔1處 cat] Write[echo>×1檔] Edit×2檔 │ Web: WebSearch, curl │ Run: docker, git(commit push) │ Skills: zsh-rule │ MCPs: notion')
   // 沒上網就沒有 Web 區塊
   const only = turn()
   only.use.edit = ['/a']
@@ -52,8 +52,11 @@ test('區塊顏色依出現順序取色盤，標籤與數字用暗灰', () => {
   expect([colorOf(l, '×1檔'), colorOf(l, 'Skills: ')]).toEqual([DEFAULTS.dim, DEFAULTS.dim])
   // 程式名亮、動作暗，相鄰的程式才分得開
   const r = turn()
-  r.use.bash.acts = ['claude', 'git commit', 'git push']
-  expect(useLine(r.use, DEFAULTS).slice(1)).toEqual([['Run: ', DEFAULTS.dim], ['claude', P[0]], [' ', DEFAULTS.dim], ['git', P[0]], ['(commit push)', DEFAULTS.dim]])
+  r.use.bash.acts = ['git commit', 'claude', 'git push']
+  expect(useLine(r.use, DEFAULTS).slice(1)).toEqual([['Run: ', DEFAULTS.dim], ['claude', P[0]], [', ', DEFAULTS.dim], ['git', P[0]], ['(commit push)', DEFAULTS.dim]])
+  // 太多時先收掉只有名稱的，有動作的留著
+  r.use.bash.acts = ['a', 'b', 'c', 'd', 'e', 'git push', 'gh pr-create']
+  expect(plainLine(useLine(r.use, DEFAULTS), 99)).toBe('  Run: a, b, c, git(push), gh(pr-create) +2')
   // 沒有檔案區塊時，後面的往前遞補
   t.use.edit = []
   expect(colorOf(headLine(t, DEFAULTS), 'zsh-rule')).toBe(P[0])
