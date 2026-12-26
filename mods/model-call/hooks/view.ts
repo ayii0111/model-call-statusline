@@ -113,8 +113,19 @@ export function useLine(u: Use, C: Config): Line {
     ['Run: ',few([...groupActs(b.acts, u.web),...u.others.filter(x => !FINDERS.includes(x))], 5)],
     ['Skills: ', u.skill], ['MCPs: ', groupActs(u.mcp, [])], ['Agents: ', u.agent],
   ]
-  for (const [label, items] of rest)
-    if (items.length > 0) groups.push([[label, C.dim], [items.join(' '), nextColor()]])
+  for (const [label, items] of rest) {
+    if (items.length === 0) continue
+    // 與檔案區塊同樣明暗交錯：名稱用區塊的顏色，括號裡的動作與 +N 用暗灰，才分得出一個一個的程式
+    const color = nextColor()
+    const g: Line = [[label, C.dim]]
+    items.forEach((x, i) => {
+      if (i > 0) g.push([' ', C.dim])
+      const at = x.startsWith('+') ? 0 : x.indexOf('(')
+      if (at !== 0) g.push([at < 0 ? x : x.slice(0, at), color])
+      if (at >= 0) g.push([x.slice(at), C.dim])
+    })
+    groups.push(g)
+  }
   // 整輪只跑了腳本：至少說明有執行東西，不要看起來像什麼都沒做
   if (groups.length === 0 && b.calls > 0) groups.push([['Run: ', C.dim], ['script', nextColor()]])
   groups.forEach((g, i) => {

@@ -50,6 +50,10 @@ test('區塊顏色依出現順序取色盤，標籤與數字用暗灰', () => {
   const l = headLine(t, DEFAULTS)
   expect([colorOf(l, 'Edit'), colorOf(l, 'zsh-rule'), colorOf(l, 'notion')]).toEqual([P[0], P[1], P[2]])
   expect([colorOf(l, '×1檔'), colorOf(l, 'Skills: ')]).toEqual([DEFAULTS.dim, DEFAULTS.dim])
+  // 程式名亮、動作暗，相鄰的程式才分得開
+  const r = turn()
+  r.use.bash.acts = ['claude', 'git commit', 'git push']
+  expect(useLine(r.use, DEFAULTS).slice(1)).toEqual([['Run: ', DEFAULTS.dim], ['claude', P[0]], [' ', DEFAULTS.dim], ['git', P[0]], ['(commit push)', DEFAULTS.dim]])
   // 沒有檔案區塊時，後面的往前遞補
   t.use.edit = []
   expect(colorOf(headLine(t, DEFAULTS), 'zsh-rule')).toBe(P[0])
