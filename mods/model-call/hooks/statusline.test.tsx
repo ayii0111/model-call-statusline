@@ -55,7 +55,7 @@ test('檔案數、上網工具與 Bash 拆解顯示在第一列', async ($, on) 
   await $.tool.call({ tool: 'Bash', command: 'echo x > new.txt; echo y >> old.txt; cat b.md; git status' })
   await $.tool.call({ tool: 'WebSearch', query: 'x', mode: 'standard', agentId: 'a1' })
   const all = await s.lines()
-  expect(all.some(l => l.includes('⏵⏵ model-call  Edit×1檔 echo>×2檔 cat×1檔 │ Web: WebFetch WebSearch(代理) │ Run: git'))).toBe(true)
+  expect(all.some(l => l.includes('⏵⏵ model-call  Files: Write[echo>×1檔] Edit×1檔[echo>×1檔] Read[cat×1檔] │ Web: WebFetch WebSearch(代理) │ Run: git'))).toBe(true)
   // 腳本舊有的那一列要濾掉，並清空它讀的檔案
   expect(all.some(l => l.includes('model-call  -'))).toBe(false)
   expect(s.writes['/h/.claude/statusline-model-call/view/s1.tsv']).toBe('')
@@ -69,7 +69,7 @@ test('子代理分開統計，結束後不再佔一列', async ($, on) => {
   await $.agent.spawn({ tool_use_id: 'x', prompt: 'p', description: '找檔案', subagentType: 'Explore', provider: { plugin: 'engine', tier: 'core' } } as any)
   await $.tool.call({ tool: 'Read', file_path: '/w/a.ts', agentId: 'a1' })
   const live = await s.lines()
-  expect(live.some(l => /🤖 Explore \d+s  Read×1檔/.test(l))).toBe(true)
+  expect(live.some(l => /🤖 Explore \d+s  Files: Read×1檔/.test(l))).toBe(true)
   // 主線的累計不含子代理讀的檔案
   expect(live.some(l => l.startsWith('⏵⏵ model-call') && l.includes('Read'))).toBe(false)
   await $.agent.report({ agentId: 'a1', subagentType: 'Explore', provider: { plugin: 'engine', tier: 'core' }, status: 'completed', text: 'ok' })

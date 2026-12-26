@@ -4,7 +4,9 @@ import { parseBash } from './bash-parse'
 import { DEFAULTS, parseConfig } from './config'
 import { plainLine } from './layout'
 import { SCREEN_MAX_AGE_MS, isLocked, parseMode } from './clock'
+import { keepable, restored } from './keep'
 import { panelSections } from './panel'
+import type { CmdKind } from '../types'
 import { addBash, emptyUse, markResult, reasonOf, slowKind, slowLevel, useStart, webTools } from './usage'
 import { alertLine, buildView, headLine, pickRow, rowLine, stackView, useLine } from './view'
 import type { Turn } from '../types'
@@ -23,13 +25,13 @@ test('累計列：檔案數而不是次數，沒用到的不顯示', () => {
   t.use.skill = ['zsh-rule']
   t.use.mcp = ['notion']
   t.use.bash = { calls: 9, acts: ['git', 'curl', 'git commit', 'docker', 'git push'], searches: ['/s'], hosts: [], reads: ['/c'], news: ['/d'], mods: [], dels: [],
-    cmds: [{ name: 'grep', isChange: false, files: ['/c'], dirs: ['/s'] }, { name: 'cat', isChange: false, files: [], dirs: [] }, { name: 'echo>', isChange: true, files: ['/d'], dirs: [] }] }
+    cmds: [{ name: 'grep', kind: 'read', files: ['/c'], dirs: ['/s'] }, { name: 'cat', kind: 'read', files: [], dirs: [] }, { name: 'echo>', kind: 'write', files: ['/d'], dirs: [] }] }
   expect(plainLine(headLine(t, DEFAULTS), 200)).toBe(
-    '⏵⏵ model-call  Edit×2檔 echo>×1檔 grep×1檔1處 cat │ Web: WebSearch curl │ Run: git(commit push) docker │ Skills: zsh-rule │ MCPs: notion')
+    '⏵⏵ model-call  Files: Write[echo>×1檔] Edit×2檔 Read[grep×1檔1處 cat] │ Web: WebSearch curl │ Run: git(commit push) docker │ Skills: zsh-rule │ MCPs: notion')
   // 沒上網就沒有 Web 區塊
   const only = turn()
   only.use.edit = ['/a']
-  expect(plainLine(headLine(only, DEFAULTS), 200)).toBe('⏵⏵ model-call  Edit×1檔')
+  expect(plainLine(headLine(only, DEFAULTS), 200)).toBe('⏵⏵ model-call  Files: Edit×1檔')
   // 名稱固定顯示，用前綴的顏色；還沒有內容時也不出現「…」
   for (const t of [null, turn(), turn({ isRunning: false })])
     expect(headLine(t, DEFAULTS)).toEqual([['⏵⏵ model-call', DEFAULTS.prefix]])
@@ -57,16 +59,39 @@ test('Bash 的檔案記在實際的指令上', () => {
   const run = (c: string, before: [string, boolean][] = [], after: [string, boolean][] = [], diff?: object) => {
     const u = emptyUse()
     addBash(u, parseBash(c, '/w'), new Map(before), new Map(after), diff, false)
-    return u.bash.cmds.map(x => `${x.isChange ? '!' : ''}${x.name}:${x.files.length}:${x.dirs.length}`)
+    return u.bash.cmds.map(x => `${{ write: '+', edit: '~', delete: '-', read: '' }[x.kind]}${x.name}:${x.files.length}:${x.dirs.length}`)
   }
   expect(run('cat a.md b.md | grep foo | head -5; cat a.md; sed -n 1,5p c.ts; rg foo src; ls')).toEqual(['cat:2:0', 'sed:1:0', 'rg:0:1', 'ls:0:1'])
   expect(run('cat *.md; cat /tmp/x')).toEqual(['cat:0:0'])
   expect(run("sed -i '' s/a/b/ c.ts; echo x > d; rm e", [['/w/c.ts', true], ['/w/d', false], ['/w/e', true]], [['/w/c.ts', true], ['/w/d', true], ['/w/e', false]]))
-    .toEqual(['!sed -i:1:0', '!echo>:1:0', '!rm:1:0'])
-  expect(run('mv a b', [['/w/a', true], ['/w/b', false]], [['/w/a', false], ['/w/b', true]], { createdFiles: ['/w/b'], deletedFiles: ['/w/a'] })).toEqual(['!mv:1:0'])
+    .toEqual(['~sed -i:1:0', '+echo>:1:0', '-rm:1:0'])
+  expect(run('mv a b', [['/w/a', true], ['/w/b', false]], [['/w/a', false], ['/w/b', true]], { createdFiles: ['/w/b'], deletedFiles: ['/w/a'] })).toEqual(['+mv:1:0'])
   // 腳本改的檔案，記在執行它的程式上；分不出是誰就寫 Bash
-  expect(run('python3 gen.py', [], [], { changedFiles: ['/w/p', '/w/q'] })).toEqual(['!python3:2:0'])
-  expect(run('python3 gen.py; npm run build', [], [], { changedFiles: ['/w/p'] })).toEqual(['!Bash:1:0'])
+  expect(run('python3 gen.py', [], [], { changedFiles: ['/w/p', '/w/q'] })).toEqual(['~python3:2:0'])
+  expect(run('python3 gen.py; npm run build', [], [], { changedFiles: ['/w/p'] })).toEqual(['~Bash:1:0'])
+})
+
+test('檔案分四類，同類的指令收在括號裡，讀取超過 4 個才收合', () => {
+  const u = emptyUse()
+  const c = (name: string, kind: CmdKind, files: string[], dirs: string[] = []) => ({ name, kind, files, dirs })
+  u.edit = ['/a']
+  u.read = ['/b']
+  u.others = ['Grep']
+  u.bash.cmds = [c('ls', 'read', [], ['/x', '/y']), c('grep', 'read', ['/a'], ['/x', '/y']), c('cat', 'read', ['/a']), c('fd', 'read', [], ['/x']), c('head', 'read', ['/a']),
+    c('sed -i', 'edit', ['/a', '/b']), c('rm', 'delete', ['/c'])]
+  expect(plainLine(useLine(u, DEFAULTS), 200)).toBe('  Files: Edit×1檔[sed -i×2檔] Delete[rm×1檔] Read×1檔[Grep ls×2處 grep×1檔2處 cat×1檔 +2]')
+})
+
+test('保存的只有最近一輪且有大小上限；還原後沒有還在跑的東西', () => {
+  const t = turn({ bg: [{ id: 'b', name: 'x', start: 0 }], running: [run('r', 0)], hist: [done('舊', 1, 5), { kind: 'divider', at: 2 }, done('新', 3, 5)] })
+  t.use.edit = ['/a']
+  const k = keepable(t)!
+  expect(k.hist.map(h => h.kind === 'tool' && h.param)).toEqual(['新'])
+  const r = restored(k)
+  expect([r.isRunning, r.bg.length, r.running.length, r.use.edit]).toEqual([false, 0, 0, ['/a']])
+  const big = keepable(turn({ hist: Array.from({ length: 300 }, (_, i) => ({ ...done(`${i}`, i, 5), detail: 'x'.repeat(200) })) }))!
+  expect(JSON.stringify(big).length <= 20_000).toBe(true)
+  expect(big.hist[big.hist.length - 1]).toMatchObject({ param: '299' })
 })
 
 test('什麼算上網查資料', () => {
@@ -166,7 +191,7 @@ test('面板：檔案分增改刪讀查，失敗附原因，跑過的腳本看�
   t.use.read = ['/w/src/a.ts', '/h/x.md']
   t.use.bash.dels = ['/w/old']
   t.use.bash.searches = ['/w']
-  t.use.bash.cmds = [{ name: 'rm', isChange: true, files: ['/w/old'], dirs: [] }, { name: 'rg', isChange: false, files: [], dirs: ['/w'] }]
+  t.use.bash.cmds = [{ name: 'rm', kind: 'delete', files: ['/w/old'], dirs: [] }, { name: 'rg', kind: 'read', files: [], dirs: ['/w'] }]
   const s = panelSections(t, DEFAULTS, '/w', '/h', 0)
   const rows = (k: string) => s.find(x => x.key === k)!.rows.map(l => plainLine(l, 100))
   expect(s.map(x => `${x.title} ${x.count}`)).toEqual(['失敗 1', '耗時較久 1', '檔案 5', 'Web 1', 'Run 1'])

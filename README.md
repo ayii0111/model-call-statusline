@@ -3,7 +3,7 @@
 A Claude Code status line add-on that shows what the model is doing in the current turn.
 
 ```
-⏵⏵ model-call  Edit×3檔 rm×1檔 Read×5檔 cat×4檔 grep×2處 │ Web: WebSearch curl │ Run: git(commit push) docker(up) │ Skills: zsh-rule │ MCPs: notion
+⏵⏵ model-call  Files: Write×1檔 Edit×3檔[sed -i×1檔] Delete[rm×1檔] Read×5檔[cat×4檔 grep×2處] │ Web: WebSearch curl │ Run: git(commit push) docker(up) │ Skills: zsh-rule │ MCPs: notion
 ● Bash  啟動資料庫容器  ·  48s
 ✘ Bash docker 連續失敗 3 次：port already in use
 ```
@@ -17,7 +17,7 @@ A Claude Code status line add-on that shows what the model is doing in the curre
 
 | 區塊 | 內容 |
 |---|---|
-| 檔案 | 各工具動到幾個檔案，同一檔只算一次。Bash 直接列實際的指令，會更動檔案的排前面；`echo>` 是導向寫檔，「處」是搜尋或列出的目錄數。路徑展不開時只列指令名 |
+| `Files:` | 分新增（Write）、修改（Edit）、刪除（Delete）、讀取（Read）。括號外是內建工具動到幾個檔案，方括號內是同類的 Bash 指令，同一檔只算一次；`echo>` 是導向寫檔，「處」是搜尋或列出的目錄數。路徑展不開時只列指令名 |
 | `Web:` | 上網查資料用的工具，依第一次使用的順序。子代理用的加註「(代理)」 |
 | `Run:` | Bash 執行的程式，會更動東西的動作收在括號裡；純查看的動作只留程式名。只跑了腳本時寫 `script` |
 | `Skills:` | 自動觸發的 skill，自己輸入的 `/skill` 不列 |
@@ -52,7 +52,7 @@ A Claude Code status line add-on that shows what the model is doing in the curre
 - 腳本內部讀了什麼、連到哪裡看不到。沒有 `Web:` 的意思是沒偵測到上網。
 - 狀態列不接受滑鼠點擊，收合成 `+N` 的項目要開面板看。
 - 只看得到 hook「擋下」，hook 自己執行出錯但沒擋的看不到。
-- resume 或重開後，之前的紀錄不會保留。
+- 重開後 resume，會還原最後一次完成的回覆。回覆到一半就被關掉的那一輪、以及更早的 `/calls` 紀錄不會保留。
 - 無法偵測 CLAUDE.md 的規則有沒有被遵循。
 
 設計與進度見 [docs/需求規格.md](docs/需求規格.md)。

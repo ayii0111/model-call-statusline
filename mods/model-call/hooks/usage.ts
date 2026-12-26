@@ -3,7 +3,7 @@
 import type { BashFacts } from './bash-parse'
 import { excluded } from './config'
 import type { Config } from './config'
-import type { Fails, SlowKind, Use } from '../types'
+import type { CmdKind, Fails, SlowKind, Use } from '../types'
 
 export const emptyUse = (): Use => ({
   edit: [], write: [], read: [], web: [], others: [], created: [], mcp: [], skill: [], agent: [],
@@ -108,26 +108,26 @@ export type EditDiff = {
 
 export function addBash(u: Use, f: BashFacts, before: Map<string, boolean>, after: Map<string, boolean>, diff: EditDiff | undefined, isError: boolean): void {
   const b = u.bash
-  const touch = (name: string, isChange: boolean, path: string, isDir = false) => {
-    let c = b.cmds.find(x => x.name === name && x.isChange === isChange)
-    if (!c) b.cmds.push(c = { name, isChange, files: [], dirs: [] })
+  const touch = (name: string, kind: CmdKind, path: string, isDir = false) => {
+    let c = b.cmds.find(x => x.name === name && x.kind === kind)
+    if (!c) b.cmds.push(c = { name, kind, files: [], dirs: [] })
     add(isDir ? c.dirs : c.files, path)
   }
   // 變動是誰做的：先看指令文字有沒有寫這個檔；沒有就是展不開路徑的那個指令，或唯一執行的程式
   const changes = f.via.filter(v => v.kind === 'write' || v.kind === 'delete')
   const only = (names: string[]) => { const s = [...new Set(names)]; return s.length === 1 ? s[0] : undefined }
   const unnamed = only(changes.filter(v => v.path === '').map(v => v.cmd)) ?? only(f.progs) ?? 'Bash'
-  const mark = (p: string) => {
+  const mark = (p: string, kind: CmdKind) => {
     const owners = changes.filter(v => v.path === p)
-    // 同一個檔先寫後刪之類的，記在最後動它的指令
-    touch(owners[owners.length - 1]?.cmd ?? unnamed, true, p)
+    // 一次動好幾回的：新增記在第一個指令，修改與刪除記在最後一個
+    touch(owners[kind === 'write' ? 0 : owners.length - 1]?.cmd ?? unnamed, kind, p)
   }
-  const created = (p: string) => { if (isTemp(p)) return; mark(p); drop(b.dels, p); drop(b.mods, p); add(b.news, p) }
-  const changed = (p: string) => { if (isTemp(p)) return; mark(p); if (!b.news.includes(p)) add(b.mods, p) }
+  const created = (p: string) => { if (isTemp(p)) return; mark(p, 'write'); drop(b.dels, p); drop(b.mods, p); add(b.news, p) }
+  const changed = (p: string) => { if (isTemp(p)) return; mark(p, 'edit'); if (!b.news.includes(p)) add(b.mods, p) }
   const deleted = (p: string) => {
     if (isTemp(p)) return
     // mv 的來源不另外算，已記在目的地
-    if (!f.deletes.includes(p) || changes.some(v => v.path === p)) mark(p)
+    if (!f.deletes.includes(p) || changes.some(v => v.path === p)) mark(p, 'delete')
     // 本輪自己新增又刪掉的，等於沒發生
     if (b.news.includes(p)) { drop(b.news, p); return }
     drop(b.mods, p)
@@ -137,8 +137,10 @@ export function addBash(u: Use, f: BashFacts, before: Map<string, boolean>, afte
   // 搜尋沒找到也會回報失敗（grep 結束碼 1），但確實查過了
   for (const p of f.searches) if (!isTemp(p)) add(b.searches, p)
   for (const v of f.via)
-    if (v.kind === 'search' || (v.kind === 'read' && !isError)) { if (!isTemp(v.path)) touch(v.cmd, false, v.path, v.kind === 'search') }
-    else if (v.kind !== 'read' && v.path === '' && !isError) touch(v.cmd, true, '')
+    if (v.kind === 'search' || (v.kind === 'read' && !isError)) { if (!isTemp(v.path)) touch(v.cmd, 'read', v.path, v.kind === 'search') }
+    else if (v.kind !== 'read' && v.path === '' && !isError)
+      // 路徑展不開，查不到檔案原本在不在：只能從指令判斷
+      touch(v.cmd, v.kind === 'delete' ? 'delete' : /^(sed|perl)\b/.test(v.cmd) ? 'edit' : 'write', '')
   for (const p of f.writes) {
     if (before.get(p) === false && after.get(p) === true) created(p)
     else if (before.get(p) === true && after.get(p) === true && !isError) changed(p)

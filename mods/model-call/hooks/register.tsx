@@ -14,7 +14,7 @@ model-call (plugins-hybrid marketplace)
 - /model-call on: 一律每秒更新
 - /model-call off: 不每秒更新，只在有新動作時更新。on／off／auto 對所有 session 有效
 - /calls: 列出最近 1 輪的工具調用紀錄
-- /calls <輪數>: 列出最近 N 輪的調用紀錄（舊的在上）；resume 或重開後，之前的紀錄不會保留
+- /calls <輪數>: 列出最近 N 輪的調用紀錄（舊的在上）；resume 後只保留最後一輪
 - /calls all: 列出本 session 全部輪次的調用紀錄
 - /fold: 在「展開」與「收合」之間切換，只用 toast 告知（對話進行中可用，適合綁熱鍵）
 - /fold expand: 展開，狀態列還有空位時補上最近幾筆紀錄
@@ -45,6 +45,7 @@ import { isLocked, parseMode, screenFile } from './clock'
 import type { TickMode } from './clock'
 import { DEFAULTS, parseConfig } from './config'
 import type { Config } from './config'
+import { keepable, restored } from './keep'
 import { fitLine, hex, plainLine, tsvLine } from './layout'
 import { isOpen, panelSections } from './panel'
 import { add, detailOf, emptyUse, failKey, isNotRun, isTemp, markResult, reasonOf, slowKind, slowLevel, toolLabel, useEnd, useStart, webTools } from './usage'
@@ -53,7 +54,9 @@ import type { Row } from './view'
 import type { HistItem, Turn } from '../types'
 
 // 欄位有變動時換 shape，舊版存的值就不會被拿來用
-const turnAtom = atom({ plugin: 'model-call', key: 'turn' } as const, null, { shape: 'turn-6' })
+const turnAtom = atom({ plugin: 'model-call', key: 'turn' } as const, null, { shape: 'turn-7' })
+// 最近一輪的副本，跟著對話保存；resume 時由引擎帶回來
+const savedAtom = atom({ plugin: 'model-call', key: 'saved' } as const, null, { shape: 'turn-7' })
 const viewAtom = atom({ plugin: 'model-call', key: 'view' } as const, null, { shape: 'view-2' })
 // 面板各區塊的展開狀態
 const panelAtom = atom({ plugin: 'model-call', key: 'panel' } as const, {}, { shape: 'panel-1' })
@@ -352,6 +355,21 @@ export const register: Register = on => {
     return next(e)
   })
 
+  // ---- resume：引擎把保存的那一份寫回來（換 session、倒回也是），用它還原畫面 ----
+  on('state.set', { plugin: 'model-call', key: 'saved' }, async ($, e, next) => {
+    const r = await next(e)
+    if (next.origin.plugin === 'model-call') return r   // 自己存的
+    try {
+      const t = await read($, savedAtom)
+      if (t !== null) {
+        row = null
+        await update($, turnAtom, () => restored(t))
+        void publish($, true)
+      }
+    } catch {}
+    return r
+  })
+
   // ---- 狀態列：接在 settings 的 statusLine 指令輸出下面 ----
   on('ui.render', { component: 'StatusLine' }, async ($, e, next) => {
     if (!isDrawn) {
@@ -436,7 +454,7 @@ export const register: Register = on => {
     const t = await read($, turnAtom)
     const cfg = await loadConfig($)
     const turns = splitTurns(t?.hist ?? []).filter(x => x.items.length > 0)
-    if (turns.length === 0) return { text: '這個 session 還沒有調用紀錄（resume 或重開後，之前的紀錄不會保留）。' }
+    if (turns.length === 0) return { text: '這個 session 還沒有調用紀錄（resume 後只保留最後一輪）。' }
 
     const shown = turns.slice(-Math.min(want, turns.length))
     const cols = Math.max(40, e.presentation.columns - 4)
@@ -533,6 +551,11 @@ export const register: Register = on => {
         t.running = []
         t.lastEventAt = Date.now()
       })
+      try {
+        const t = await read($, turnAtom)
+        const kept = t === null ? null : keepable(t)
+        await update($, savedAtom, () => kept, { lasts: 'transcript' })
+      } catch {}
     }
     return next(e)
   })

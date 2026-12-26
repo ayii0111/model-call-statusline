@@ -24,7 +24,7 @@ export function fileRows(u: Use, C: Config, cwd: string, home: string): Line[] {
   const uniq = (...lists: string[][]) => [...new Set(lists.flat())]
   const by = (p: string, isChange: boolean, isDir = false) => [
     ...(isChange ? [u.edit.includes(p) && 'Edit', u.write.includes(p) && 'Write'] : [u.read.includes(p) && !isDir && 'Read']),
-    ...b.cmds.filter(c => c.isChange === isChange && (isDir ? c.dirs : c.files).includes(p)).map(c => c.name),
+    ...b.cmds.filter(c => (c.kind !== 'read') === isChange && (isDir ? c.dirs : c.files).includes(p)).map(c => c.name),
   ].filter(Boolean).join(' ')
 
   const news = uniq(u.created, b.news)

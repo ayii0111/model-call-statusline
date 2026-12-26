@@ -70,6 +70,9 @@ export type Live = {
   lines?: number   // Write / Edit 生成中的內容已有幾行
 }
 
+// Bash 指令對檔案做了什麼：新增、修改、刪除、讀取或查找
+export type CmdKind = 'write' | 'edit' | 'delete' | 'read'
+
 // 本輪用了什麼。檔案都存完整路徑、不重複，所以長度就是「幾個檔案」。
 export type Use = {
   edit: string[]
@@ -91,7 +94,7 @@ export type Use = {
     mods: string[]   // 修改
     dels: string[]   // 刪除
     // 哪個指令碰了哪些檔，依第一次出現的順序；路徑都展不開時 files、dirs 皆空，只顯示指令名
-    cmds: { name: string; isChange: boolean; files: string[]; dirs: string[] }[]
+    cmds: { name: string; kind: CmdKind; files: string[]; dirs: string[] }[]
   }
 }
 
@@ -136,6 +139,6 @@ export type View = {
 
 declare module 'claude-code' {
   interface PluginState {
-    'model-call': { turn: Shaped<Turn | null>; view: Shaped<View | null>; panel: Shaped<Record<string, boolean>> }
+    'model-call': { turn: Shaped<Turn | null>; view: Shaped<View | null>; saved: Shaped<Turn | null>; panel: Shaped<Record<string, boolean>> }
   }
 }

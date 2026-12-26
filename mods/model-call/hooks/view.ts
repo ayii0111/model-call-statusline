@@ -1,13 +1,13 @@
 // 組出要顯示的各列。狀態列與 /calls 共用紀錄列的排版。
 //
-//   ⏵⏵ model-call  Edit×3檔 rm×1檔 cat×4檔 grep×2處 │ Web: WebSearch curl │ Run: git │ Skills: zsh-rule  ← 本輪累計
-//   ● Bash  啟動資料庫容器  ·  48s                                                 ← 當前步驟
-//   ✘ Bash docker 連續失敗 3 次：port already in use                               ← 需要注意的事
+//   ⏵⏵ model-call  Files: Edit×3檔[sed -i×1檔] Read[cat×4檔 grep×2處] │ Web: curl │ Run: git  ← 本輪累計
+//   ● Bash  啟動資料庫容器  ·  48s                                                             ← 當前步驟
+//   ✘ Bash docker 連續失敗 3 次：port already in use                                           ← 需要注意的事
 
 import type { Config } from './config'
 import { fmt, kchars, truncw } from './layout'
 import { ASKS_USER, slowLevel, toolLabel } from './usage'
-import type { HistItem, Line, SlowKind, Turn, Use, View } from '../types'
+import type { CmdKind, HistItem, Line, SlowKind, Turn, Use, View } from '../types'
 
 export const DIFF_TOOLS = ['Edit', 'Write']
 // 不到這麼久的步驟只計入累計列，不單獨顯示，避免一閃而過
@@ -78,28 +78,32 @@ export function useLine(u: Use, C: Config): Line {
   // 名稱用區塊的顏色，標籤與數字一律暗灰，不搶區塊的顏色。
   const nextColor = () => C.palette[groups.length % Math.max(1, C.palette.length)] ?? C.tool
 
-  // 本地檔案：每個工具動到幾個檔案（同一檔只算一次）
+  // 本地檔案：分新增、修改、刪除、讀取四類，同類的 Bash 指令收在方括號裡。
+  // 括號外是內建工具動到的檔案數，括號內是各指令的（同一檔只算一次）。
   const files: Line = []
   const fileColor = nextColor()
-  const item = (name: string, count: string) => {
-    if (files.length > 0) files.push([' ', C.dim])
-    files.push([name, fileColor])
-    if (count !== '') files.push([`${TIMES}${count}`, C.dim])
-  }
-  const file = (name: string, n: number) => { if (n > 0) item(name, `${n}檔`) }
+  type Cmd = Use['bash']['cmds'][number]
   // 檔案數與目錄數：grep×2檔3處；路徑展不開時只有指令名
-  const cmd = (c: Turn['use']['bash']['cmds'][number]) =>
-    item(c.name, (c.files.length > 0 ? `${c.files.length}檔` : '') + (c.dirs.length > 0 ? `${c.dirs.length}處` : ''))
-  // 會更動檔案的在前，讀取與搜尋在後
-  file('Edit', u.edit.length)
-  file('Write', u.write.length)
-  b.cmds.filter(c => c.isChange).forEach(cmd)
-  file('Read', u.read.length)
-  // Bash 直接列實際的指令。讀取類最多 4 個，更動類全列，不會被收進 +N
-  const looks = b.cmds.filter(c => !c.isChange)
-  looks.slice(0, 4).forEach(cmd)
-  if (looks.length > 4) files.push([` +${looks.length - 4}`, C.dim])
-  for (const n of u.others.filter(x => FINDERS.includes(x))) files.push(...(files.length > 0 ? [[' ', C.dim]] as Line : []), [n, fileColor])
+  const amount = (c: Cmd) => (c.files.length > 0 ? `${c.files.length}檔` : '') + (c.dirs.length > 0 ? `${c.dirs.length}處` : '')
+  const group = (label: string, n: number, kind: CmdKind, max = Infinity, tools: string[] = []) => {
+    const inner = [...tools.map(name => ({ name, count: '' })), ...b.cmds.filter(c => c.kind === kind).map(c => ({ name: c.name, count: amount(c) }))]
+    if (n === 0 && inner.length === 0) return
+    files.push([files.length === 0 ? 'Files: ' : ' ', C.dim], [label, fileColor])
+    if (n > 0) files.push([`${TIMES}${n}檔`, C.dim])
+    if (inner.length === 0) return
+    files.push(['[', C.dim])
+    inner.slice(0, max).forEach((x, i) => {
+      if (i > 0) files.push([' ', C.dim])
+      files.push([x.name, fileColor])
+      if (x.count !== '') files.push([`${TIMES}${x.count}`, C.dim])
+    })
+    files.push([inner.length > max ? ` +${inner.length - max}]` : ']', C.dim])
+  }
+  // 會更動檔案的在前並全部列出；讀取的括號內最多 4 個
+  group('Write', u.write.length, 'write')
+  group('Edit', u.edit.length, 'edit')
+  group('Delete', 0, 'delete')
+  group('Read', u.read.length, 'read', 4, u.others.filter(x => FINDERS.includes(x)))
   if (files.length > 0) groups.push(files)
 
   // 上網依第一次使用的順序排列；沒有就整區不顯示
