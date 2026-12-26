@@ -128,12 +128,13 @@ export type Turn = {
 export type Seg = [string, string] | [string, string, 1]
 export type Line = Seg[]
 
-// 狀態列要畫的內容，由上到下；空間不夠時先捨 past，再捨 alert、row。
+// 狀態列要畫的內容，由上到下；空間不夠時的取捨見 stackView。
 export type View = {
   head: Line
   past: Line[]
   agent: Line | null   // 執行中的子代理
-  row: Line | null
+  old: Line | null     // 前一個動作
+  row: Line | null     // 當前步驟
   alert: Line | null
 }
 

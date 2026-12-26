@@ -6,9 +6,10 @@ import { plainLine } from './layout'
 import { SCREEN_MAX_AGE_MS, isLocked, parseMode } from './clock'
 import { keepable, restored } from './keep'
 import { panelSections } from './panel'
-import type { CmdKind } from '../types'
+import type { CmdKind, Line } from '../types'
 import { addBash, emptyUse, markResult, reasonOf, slowKind, slowLevel, useStart, webTools } from './usage'
-import { alertLine, buildView, headLine, pickRow, rowLine, stackView, useLine } from './view'
+import { alertLine, buildView, headLine, pickRow, pickRows, rowLine, stackView, useLine } from './view'
+import type { Rows } from './view'
 import type { Turn } from '../types'
 
 const turn = (over: Partial<Turn> = {}): Turn => ({
@@ -97,7 +98,7 @@ test('第一列太長時折成兩列，在區塊或類別之間折；沒有空�
   t.use.web = ['WebSearch']
   t.use.skill = ['zsh-rule']
   const head = headLine(t, DEFAULTS)
-  const at = (cols: number, room = 4) => stackView({ head, past: [], agent: null, row: [['r', '']], alert: null }, room, cols).map(l => plainLine(l, cols))
+  const at = (cols: number, room = 4) => stackView({ head, past: [], agent: null, old: null, row: [['r', '']], alert: null }, room, cols).map(l => plainLine(l, cols))
   expect(at(200)).toEqual(['⏵⏵ model-call  Files: Read×1檔[cat×1檔 ls×1處] Edit×1檔 │ Web: WebSearch │ Skills: zsh-rule', 'r'])
   expect(at(80)).toEqual(['⏵⏵ model-call  Files: Read×1檔[cat×1檔 ls×1處] Edit×1檔 │ Web: WebSearch', '                Skills: zsh-rule'.slice(1), 'r'])
   // 光是檔案就放不下：折在類別之間，不會折在方括號裡
@@ -199,9 +200,9 @@ test('思考標出模型與深度，MCP 依服務彙整', () => {
 
 test('提醒：被 hook 擋下最優先；背景任務沒有提醒時才獨佔一列', () => {
   const t = turn({ bg: [{ id: 'b', name: '跑伺服器', start: 0 }] })
-  expect(plainLine(buildView(t, null, DEFAULTS, false, 0).alert!, 80)).toMatch(/^⧗ 背景 1  跑伺服器  ·  \d\d:\d\d 開始$/)
+  expect(plainLine(buildView(t, { old: null, cur: null }, DEFAULTS, false, 0).alert!, 80)).toMatch(/^⧗ 背景 1  跑伺服器  ·  \d\d:\d\d 開始$/)
   t.blocked = { name: 'Bash', reason: '不准' }
-  expect(plainLine(buildView(t, null, DEFAULTS, false, 0).alert!, 80)).toBe('⛔ Bash 被 hook 擋下：不准  ⧗ 背景 1')
+  expect(plainLine(buildView(t, { old: null, cur: null }, DEFAULTS, false, 0).alert!, 80)).toBe('⛔ Bash 被 hook 擋下：不准  ⧗ 背景 1')
 })
 
 test('面板：檔案分增改刪讀查，失敗附原因，跑過的腳本看得到指令', () => {
@@ -233,7 +234,33 @@ test('上鎖判斷：檔案太舊或內容不明，一律當作有人在看', ()
 })
 
 test('空間不夠時，先捨歷史，再捨提醒', () => {
-  const v = { agent: null, head: [['h', '']] as [string, string][], past: [[['p', '']]] as [string, string][][], row: [['r', '']] as [string, string][], alert: [['a', '']] as [string, string][] }
+  const l = (s: string): Line => [[s, '']]
+  const v = { agent: null as Line | null, head: l('h'), past: [l('p')], old: l('o'), row: l('r'), alert: l('a') }
   const text = (n: number) => stackView(v, n).map(l => l[0]![0]).join('')
-  expect([0, 1, 2, 3, 4].map(text)).toEqual(['', 'h', 'hr', 'hra', 'hpra'])
+  expect([0, 1, 2, 3, 4, 5].map(text)).toEqual(['', 'h', 'hr', 'hra', 'hora', 'hpora'])
+  v.agent = l('g')
+  expect(text(4)).toBe('hgra')
+})
+
+test('兩列動作：換新的時舊的往上移，連續思考不佔兩列，上一輪的不留', () => {
+  const think = (since: number) => ({ phase: 'thinking' as const, since, chars: 0 })
+  const show = (r: Rows) => [r.old, r.cur].map(x => x && `${x.key} ${x.state}`)
+  let r = pickRows({ old: null, cur: null }, turn({ running: [run('a', 1000)] }), 3000)
+  expect(show(r)).toEqual([null, 't:a live'])
+  const hist = [done('a', 1000, 2500)]
+  r = pickRows(r, turn({ hist }), 3500)
+  // 剛跑完的留 3 秒，之後換成思考，它往上移
+  r = pickRows(r, turn({ hist, live: think(3600) }), 7000)
+  expect(show(r)).toEqual(['t:a done', 'k:3600 live'])
+  // 中間的工具太短沒顯示：前一次思考不往上移
+  r = pickRows(r, turn({ hist, live: think(8000) }), 9500)
+  expect(show(r)).toEqual(['t:a done', 'k:8000 live'])
+  r = pickRows(r, turn({ hist, running: [run('b', 10000)] }), 12000)
+  expect(show(r)).toEqual(['k:8000 done', 't:b live'])
+  // 收工後固定顯示最後兩次工具
+  r = pickRows(r, turn({ isRunning: false, hist: [...hist, done('b', 10000, 3000)] }), 13000)
+  expect(show(r)).toEqual(['t:a done', 't:b done'])
+  // 新的一輪：上一輪的動作不往上移
+  r = pickRows(r, turn({ startedAt: 20000, live: think(20000) }), 22000)
+  expect(show(r)).toEqual([null, 'k:20000 live'])
 })

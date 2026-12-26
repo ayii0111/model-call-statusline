@@ -49,15 +49,15 @@ import { keepable, mergeAborted, restored } from './keep'
 import { fitLine, hex, plainLine, tsvLine } from './layout'
 import { isOpen, panelSections } from './panel'
 import { add, detailOf, emptyUse, failKey, isNotRun, isTemp, markResult, reasonOf, slowKind, slowLevel, toolLabel, useEnd, useStart, webTools } from './usage'
-import { DIFF_TOOLS, buildView, foldMerge, pickRow, recordLine, splitTurns, stackView } from './view'
-import type { Row } from './view'
+import { DIFF_TOOLS, buildView, foldMerge, pickRows, recordLine, splitTurns, stackView } from './view'
+import type { Rows } from './view'
 import type { HistItem, Turn } from '../types'
 
 // 欄位有變動時換 shape，舊版存的值就不會被拿來用
 const turnAtom = atom({ plugin: 'model-call', key: 'turn' } as const, null, { shape: 'turn-7' })
 // 最近一輪的副本，跟著對話保存；resume 時由引擎帶回來
 const savedAtom = atom({ plugin: 'model-call', key: 'saved' } as const, null, { shape: 'turn-7' })
-const viewAtom = atom({ plugin: 'model-call', key: 'view' } as const, null, { shape: 'view-2' })
+const viewAtom = atom({ plugin: 'model-call', key: 'view' } as const, null, { shape: 'view-3' })
 // 面板各區塊的展開狀態
 const panelAtom = atom({ plugin: 'model-call', key: 'panel' } as const, {}, { shape: 'panel-1' })
 
@@ -223,7 +223,8 @@ async function onPromptBlock<R extends { block?: string; preventContinuation?: t
 // ============================================================
 // 顯示
 // ============================================================
-let row: Row | null = null
+const NO_ROWS: Rows = { old: null, cur: null }
+let rows = NO_ROWS
 let lastPublish = 0
 let isQueued = false
 // StatusLine 有被繪製過 = 可以直接畫；否則寫檔給腳本印
@@ -266,8 +267,8 @@ async function publish($: EngineInterface, force = false): Promise<void> {
   try {
     const t = await read($, turnAtom)
     const cfg = await loadConfig($)
-    row = pickRow(row, t, now)
-    const view = buildView(t, row, cfg, await isExpandedNow($, t), now)
+    rows = pickRows(rows, t, now)
+    const view = buildView(t, rows, cfg, await isExpandedNow($, t), now)
     if (!isDrawn) {
       await writeTsv($, stackView(view, 4).map(tsvLine).join('\n') + '\n')
       return
@@ -364,7 +365,7 @@ export const register: Register = on => {
     try {
       const t = await read($, savedAtom)
       if (t !== null) {
-        row = null
+        rows = NO_ROWS
         await update($, turnAtom, () => restored(t))
         void publish($, true)
       }

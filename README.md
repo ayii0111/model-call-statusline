@@ -4,6 +4,7 @@ A Claude Code status line add-on that shows what the model is doing in the curre
 
 ```
 ⏵⏵ model-call  Files: Read×5檔[cat×4檔 grep×2處] Write×1檔 Edit×3檔[sed -i×1檔] Delete[rm×1檔] │ Web: WebSearch, curl │ Run: make, git(commit push), docker(up) │ Skills: zsh-rule │ MCPs: notion
+✻ 思考  opus-5-6 high  ·  6s
 ● Bash  啟動資料庫容器  ·  48s
 ✘ Bash docker 連續失敗 3 次：port already in use
 ```
@@ -24,11 +25,11 @@ A Claude Code status line add-on that shows what the model is doing in the curre
 | `MCPs:` | 用到的 MCP 服務（瀏覽器類歸在 `Web:`） |
 | `Agents:` | 子代理的類型 |
 
-**第二列：當前步驟**，分成思考中、執行中、等你核准，並顯示秒數。太久時變黃、變紅，標準見 [docs/耗時標準.md](docs/耗時標準.md)。
+**接著兩列：前一個動作與當前步驟**，新的在下面。分成思考中、執行中、等你核准，並顯示秒數；不到 1 秒的不顯示。太久時變黃、變紅，標準見 [docs/耗時標準.md](docs/耗時標準.md)。
 
 思考中會標出模型與思考深度。
 
-**第三列：需要注意的事**，被 hook 擋下、同一工具連續失敗 2 次以上、超時，或還有背景任務在跑時才出現。
+**最後一列：需要注意的事**，被 hook 擋下、同一工具連續失敗 2 次以上、超時，或還有背景任務在跑時才出現。
 
 **子代理**執行中會多一列 `🤖`，它動到的檔案與主線分開計算。
 

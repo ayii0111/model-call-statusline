@@ -200,6 +200,35 @@ function candidate(t: Turn, now: number): Row | null {
     model: t.model ? [modelName(t.model), t.effort].filter(Boolean).join(' ') : undefined }
 }
 
+// 顯示中的那一步結束了：工具換成結果，其餘停在最後的秒數。還在跑的（同時跑好幾個）繼續讀秒
+function settle(r: Row, t: Turn, now: number): Row {
+  if (r.state === 'done') return r
+  const h = curTurn(t.hist).find(x => x.kind === 'tool' && `t:${x.id}` === r.key)
+  if (h?.kind === 'tool') return doneRow(h, now)
+  const x = t.running.find(x => `t:${x.id}` === r.key)
+  return x ? { ...r, ms: now - (x.waitingSince ?? x.execAt ?? x.start) } : { ...r, state: 'done', doneAt: now }
+}
+
+// 兩列：cur 是當前步驟，old 是它前一個顯示過的步驟，排在上面
+export type Rows = { old: Row | null; cur: Row | null }
+
+export function pickRows(prev: Rows, t: Turn | null, now: number): Rows {
+  const cur = pickRow(prev.cur, t, now)
+  if (t === null || cur === null) return { old: null, cur }
+  if (!t.isRunning) {
+    const tools = curTurn(t.hist).filter(h => h.kind === 'tool')
+    const h = tools[tools.length - 2]
+    return { old: h ? doneRow(h, now) : null, cur }
+  }
+  let old = prev.old
+  // 連續兩次思考（中間的工具太短沒顯示）時，前一次思考不往上移，留著更早的動作才有資訊
+  if (prev.cur && prev.cur.key !== cur.key && !(prev.cur.kind === 'think' && cur.kind === 'think')) old = prev.cur
+  if (old) old = settle(old, t, now)
+  // 上一輪的動作不留到這一輪
+  if (old && (old.key === cur.key || (old.state === 'done' && old.doneAt < t.startedAt))) old = null
+  return { old, cur }
+}
+
 export function pickRow(prev: Row | null, t: Turn | null, now: number): Row | null {
   if (t === null) return null
   const items = curTurn(t.hist)
@@ -209,14 +238,7 @@ export function pickRow(prev: Row | null, t: Turn | null, now: number): Row | nu
     return last?.kind === 'tool' ? doneRow(last, now) : null
   }
   const c = candidate(t, now)
-  let cur = prev
-  if (cur && cur.state !== 'done' && cur.key !== c?.key) {
-    // 顯示中的那一步結束了：工具換成結果，其餘停在最後的秒數
-    const key = cur.key
-    const h = items.find(x => x.kind === 'tool' && `t:${x.id}` === key)
-    if (h?.kind === 'tool') cur = doneRow(h, now)
-    else if (!t.running.some(x => `t:${x.id}` === key)) cur = { ...cur, state: 'done', doneAt: now }
-  }
+  const cur = prev && prev.key !== c?.key ? settle(prev, t, now) : prev
   if (!c) return cur
   if (!cur || c.key === cur.key || c.state === 'wait') return c
   const isHeld = cur.kind === 'tool' && cur.state === 'done' && now - cur.doneAt < DWELL_MS
@@ -275,7 +297,7 @@ export function alertLine(t: Turn | null, C: Config): Line | null {
   return [...line, [' 耗時異常 ', C.warn], [fmt(t.slowest.ms), C.err]]
 }
 
-export function buildView(t: Turn | null, row: Row | null, C: Config, isExpanded: boolean, now: number): View {
+export function buildView(t: Turn | null, { old, cur: row }: Rows, C: Config, isExpanded: boolean, now: number): View {
   let past: Line[] = []
   if (isExpanded && t !== null) {
     const { merged } = foldMerge([curTurn(t.hist)])
@@ -284,7 +306,9 @@ export function buildView(t: Turn | null, row: Row | null, C: Config, isExpanded
   // 提醒與背景任務共用最後一列；兩者都有時，背景只寫數量
   const warn = alertLine(t, C)
   const alert: Line | null = warn && t && t.bg.length > 0 ? [...warn, [`  ⧗ 背景 ${t.bg.length}`, C.dim]] : warn ?? bgLine(t, C)
-  return { head: headLine(t, C), past, agent: agentLine(t, C, now), row: row && C.showInflight ? rowLine(row, C, now) : null, alert }
+  const draw = (r: Row | null) => (r && C.showInflight ? rowLine(r, C, now) : null)
+  // 展開歷史時，前一個動作已經在歷史裡
+  return { head: headLine(t, C), past, agent: agentLine(t, C, now), old: isExpanded ? null : draw(old), row: draw(row), alert }
 }
 
 // 第一列放不下時折成兩列：優先在區塊之間折；第一個區塊就放不下，才在檔案的類別之間折。
@@ -306,7 +330,8 @@ export function splitHead(l: Line, cols: number): Line[] {
   return [l.slice(0, at), [[' '.repeat(indent), l[at]![1]], ...l.slice(at + 1)]]
 }
 
-// 依可用列數取捨，由上到下排好。第一列只有在還有空位時才折成兩列，不擠掉其他列
+// 依可用列數取捨，由上到下排好。
+// 放不下時依序捨：歷史、前一個動作、第一列的折行、子代理、提醒、當前步驟
 export function stackView(v: View, room: number, cols = Infinity): Line[] {
   if (room < 1) return []
   const row = room >= 2 ? v.row : null
@@ -316,7 +341,9 @@ export function stackView(v: View, room: number, cols = Infinity): Line[] {
   if (agent) left--
   const head = left > 0 ? splitHead(v.head, cols) : [v.head]
   left -= head.length - 1
-  return [...head, ...(left > 0 ? v.past.slice(-left) : []), ...(agent ? [agent] : []), ...(row ? [row] : []), ...(alert ? [alert] : [])]
+  const old = left > 0 ? v.old : null
+  if (old) left--
+  return [...head, ...(left > 0 ? v.past.slice(-left) : []), ...(agent ? [agent] : []), ...(old ? [old] : []), ...(row ? [row] : []), ...(alert ? [alert] : [])]
 }
 
 // ============================================================
