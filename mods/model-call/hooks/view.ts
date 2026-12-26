@@ -1,6 +1,6 @@
 // 組出要顯示的各列。狀態列與 /calls 共用紀錄列的排版。
 //
-//   ⏵⏵ Edit×3檔 Bash約讀×4檔 │ Web: WebSearch curl │ 執行: git │ Skills: zsh-rule  ← 本輪累計
+//   ⏵⏵ Edit×3檔 Bash約讀×4檔 │ Web: WebSearch curl │ Run: git │ Skills: zsh-rule  ← 本輪累計
 //   ● Bash  啟動資料庫容器  ·  48s                                                 ← 當前步驟
 //   ✘ Bash docker 連續失敗 3 次：port already in use                               ← 需要注意的事
 
@@ -56,16 +56,16 @@ export function headLine(t: Turn | null, C: Config): Line {
   for (const n of u.others.filter(x => FINDERS.includes(x))) files.push(...(files.length > 0 ? [[' ', C.dim]] as Line : []), [n, colorAt(0)])
   if (files.length > 0) groups.push(files)
 
-  // 上網：沒有也寫出來，依第一次使用的順序排列
-  groups.push([['Web: ', C.dim], [u.web.length > 0 ? u.web.join(' ') : 'None', colorAt(1)]])
-
+  // 上網依第一次使用的順序排列；沒有就整區不顯示
   const rest: [string, string[]][] = [
-    ['執行: ', few([...b.progs.filter(p => !u.web.includes(p)), ...u.others.filter(x => !FINDERS.includes(x))], 5)],
+    ['Web: ', u.web],
+    ['Run: ',few([...b.progs.filter(p => !u.web.includes(p)), ...u.others.filter(x => !FINDERS.includes(x))], 5)],
     ['Skills: ', u.skill], ['MCPs: ', u.mcp], ['Agents: ', u.agent],
   ]
   rest.forEach(([label, items], i) => {
-    if (items.length > 0) groups.push([[label, C.dim], [items.join(' '), colorAt(i + 2)]])
+    if (items.length > 0) groups.push([[label, C.dim], [items.join(' '), colorAt(i + 1)]])
   })
+  if (groups.length === 0) return [...line, [t.isRunning ? '…' : 'model-call', C.dim]]
   groups.forEach((g, i) => {
     if (i > 0) line.push([' │ ', C.sep])
     line.push(...g)

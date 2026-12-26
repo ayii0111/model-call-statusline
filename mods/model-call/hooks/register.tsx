@@ -535,7 +535,7 @@ export const register: Register = on => {
     // 子代理的工具不進主線的累計與紀錄，只更新它自己那一列「正在做什麼」。
     if (e.agentId !== undefined) {
       const aid = e.agentId
-      // 上網是例外：第一列會寫「Web: None」，漏算子代理就成了誤報
+      // 上網是例外：第一列沒有 Web 區塊就代表沒上網，漏算子代理會誤導
       const webs = webTools(name, name === 'Bash' && typeof args.command === 'string' ? parseBash(args.command) : undefined)
       await mut($, t => {
         for (const w of webs) add(t.use.web, `${w}(代理)`)
