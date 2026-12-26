@@ -1,6 +1,6 @@
 // 組出要顯示的各列。狀態列與 /calls 共用紀錄列的排版。
 //
-//   ⏵⏵ Edit×3檔 Bash約讀×4檔 │ Web: WebSearch curl │ Run: git │ Skills: zsh-rule  ← 本輪累計
+//   ⏵⏵ model-call  Edit×3檔 Bash約讀×4檔 │ Web: WebSearch curl │ Run: git │ Skills: zsh-rule  ← 本輪累計
 //   ● Bash  啟動資料庫容器  ·  48s                                                 ← 當前步驟
 //   ✘ Bash docker 連續失敗 3 次：port already in use                               ← 需要注意的事
 
@@ -44,8 +44,9 @@ export function groupActs(acts: string[], web: string[]): string[] {
 }
 
 export function headLine(t: Turn | null, C: Config): Line {
-  const line: Line = [['⏵⏵', C.prefix], [' ', C.dim]]
-  if (t === null) return [...line, ['model-call', C.dim]]
+  // 名稱固定顯示，不為了省空間拿掉：剛開始還沒有內容時，畫面才不會空空的
+  const line: Line = [['⏵⏵ model-call', C.prefix]]
+  if (t === null) return line
   const u = t.use
   const b = u.bash
   const groups: Line[] = []
@@ -81,9 +82,8 @@ export function headLine(t: Turn | null, C: Config): Line {
   })
   // 整輪只跑了腳本：至少說明有執行東西，不要看起來像什麼都沒做
   if (groups.length === 0 && b.calls > 0) groups.push([['Run: ', C.dim], ['script', colorAt(2)]])
-  if (groups.length === 0) return [...line, [t.isRunning ? '…' : 'model-call', C.dim]]
   groups.forEach((g, i) => {
-    if (i > 0) line.push([' │ ', C.sep])
+    line.push(i > 0 ? [' │ ', C.sep] : ['  ', C.dim])
     line.push(...g)
   })
   return line

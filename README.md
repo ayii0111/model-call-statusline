@@ -3,7 +3,7 @@
 A Claude Code status line add-on that shows what the model is doing in the current turn.
 
 ```
-⏵⏵ Edit×3檔 Read×5檔 Bash約讀×4檔 │ Web: WebSearch curl │ Run: git(commit push) docker(up) │ Skills: zsh-rule │ MCPs: notion
+⏵⏵ model-call  Edit×3檔 Read×5檔 Bash約讀×4檔 │ Web: WebSearch curl │ Run: git(commit push) docker(up) │ Skills: zsh-rule │ MCPs: notion
 ● Bash  啟動資料庫容器  ·  48s
 ✘ Bash docker 連續失敗 3 次：port already in use
 ```

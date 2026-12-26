@@ -55,7 +55,7 @@ test('檔案數、上網工具與 Bash 拆解顯示在第一列', async ($, on) 
   await $.tool.call({ tool: 'Bash', command: 'echo x > new.txt; echo y >> old.txt; cat b.md; git status' })
   await $.tool.call({ tool: 'WebSearch', query: 'x', mode: 'standard', agentId: 'a1' })
   const all = await s.lines()
-  expect(all.some(l => l.includes('⏵⏵ Edit×1檔 Bash約讀×1檔 Bash改×1檔 Bash增×1檔 │ Web: WebFetch WebSearch(代理) │ Run: git'))).toBe(true)
+  expect(all.some(l => l.includes('⏵⏵ model-call  Edit×1檔 Bash約讀×1檔 Bash改×1檔 Bash增×1檔 │ Web: WebFetch WebSearch(代理) │ Run: git'))).toBe(true)
   // 腳本舊有的那一列要濾掉，並清空它讀的檔案
   expect(all.some(l => l.includes('model-call  -'))).toBe(false)
   expect(s.writes['/h/.claude/statusline-model-call/view/s1.tsv']).toBe('')
