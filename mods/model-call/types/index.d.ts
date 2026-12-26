@@ -79,6 +79,8 @@ export type Use = {
     news: string[]   // 新增
     mods: string[]   // 修改
     dels: string[]   // 刪除
+    // 哪個指令碰了哪些檔，依第一次出現的順序；路徑都展不開時 files、dirs 皆空，只顯示指令名
+    cmds: { name: string; isChange: boolean; files: string[]; dirs: string[] }[]
   }
 }
 

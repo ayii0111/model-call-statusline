@@ -3,7 +3,7 @@
 A Claude Code status line add-on that shows what the model is doing in the current turn.
 
 ```
-⏵⏵ model-call  Edit×3檔 Read×5檔 Bash約讀×4檔 │ Web: WebSearch curl │ Run: git(commit push) docker(up) │ Skills: zsh-rule │ MCPs: notion
+⏵⏵ model-call  Edit×3檔 rm×1檔 Read×5檔 cat×4檔 grep×2處 │ Web: WebSearch curl │ Run: git(commit push) docker(up) │ Skills: zsh-rule │ MCPs: notion
 ● Bash  啟動資料庫容器  ·  48s
 ✘ Bash docker 連續失敗 3 次：port already in use
 ```
@@ -17,7 +17,7 @@ A Claude Code status line add-on that shows what the model is doing in the curre
 
 | 區塊 | 內容 |
 |---|---|
-| 檔案 | 各工具動到幾個檔案，同一檔只算一次。`Bash約讀` 是從指令文字推測的；`Bash查×N處` 是搜尋或列出的目錄數 |
+| 檔案 | 各工具動到幾個檔案，同一檔只算一次。Bash 直接列實際的指令，會更動檔案的排前面；`echo>` 是導向寫檔，「處」是搜尋或列出的目錄數。路徑展不開時只列指令名 |
 | `Web:` | 上網查資料用的工具，依第一次使用的順序。子代理用的加註「(代理)」 |
 | `Run:` | Bash 執行的程式，會更動東西的動作收在括號裡；純查看的動作只留程式名。只跑了腳本時寫 `script` |
 | `Skills:` | 自動觸發的 skill，自己輸入的 `/skill` 不列 |

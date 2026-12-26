@@ -46,7 +46,7 @@ import type { Row } from './view'
 import type { HistItem, Turn } from '../types'
 
 // 欄位有變動時換 shape，舊版存的值就不會被拿來用
-const turnAtom = atom({ plugin: 'model-call', key: 'turn' } as const, null, { shape: 'turn-4' })
+const turnAtom = atom({ plugin: 'model-call', key: 'turn' } as const, null, { shape: 'turn-5' })
 const viewAtom = atom({ plugin: 'model-call', key: 'view' } as const, null, { shape: 'view-1' })
 
 // 紀錄保留的筆數（含分隔線）。狀態列只看最近一輪，多留是給 /calls 往回翻。

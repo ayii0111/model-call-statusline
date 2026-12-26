@@ -1,6 +1,6 @@
 // 組出要顯示的各列。狀態列與 /calls 共用紀錄列的排版。
 //
-//   ⏵⏵ model-call  Edit×3檔 Bash約讀×4檔 │ Web: WebSearch curl │ Run: git │ Skills: zsh-rule  ← 本輪累計
+//   ⏵⏵ model-call  Edit×3檔 rm×1檔 cat×4檔 grep×2處 │ Web: WebSearch curl │ Run: git │ Skills: zsh-rule  ← 本輪累計
 //   ● Bash  啟動資料庫容器  ·  48s                                                 ← 當前步驟
 //   ✘ Bash docker 連續失敗 3 次：port already in use                               ← 需要注意的事
 
@@ -57,20 +57,24 @@ export function headLine(t: Turn | null, C: Config): Line {
   // 本地檔案：每個工具動到幾個檔案（同一檔只算一次）
   const files: Line = []
   const fileColor = nextColor()
-  const file = (name: string, n: number, unit = '檔') => {
-    if (n === 0) return
+  const item = (name: string, count: string) => {
     if (files.length > 0) files.push([' ', C.dim])
-    files.push([name, fileColor], [`${TIMES}${n}${unit}`, C.dim])
+    files.push([name, fileColor])
+    if (count !== '') files.push([`${TIMES}${count}`, C.dim])
   }
+  const file = (name: string, n: number) => { if (n > 0) item(name, `${n}檔`) }
+  // 檔案數與目錄數：grep×2檔3處；路徑展不開時只有指令名
+  const cmd = (c: Turn['use']['bash']['cmds'][number]) =>
+    item(c.name, (c.files.length > 0 ? `${c.files.length}檔` : '') + (c.dirs.length > 0 ? `${c.dirs.length}處` : ''))
+  // 會更動檔案的在前，讀取與搜尋在後
   file('Edit', u.edit.length)
   file('Write', u.write.length)
+  b.cmds.filter(c => c.isChange).forEach(cmd)
   file('Read', u.read.length)
-  // 讀檔是從指令文字推測的，腳本內部讀了什麼看不到，所以標「約」
-  file('Bash約讀', b.reads.length)
-  file('Bash查', b.searches.length, '處')
-  file('Bash改',b.mods.length)
-  file('Bash增', b.news.length)
-  file('Bash刪', b.dels.length)
+  // Bash 直接列實際的指令。讀取類最多 4 個，更動類全列，不會被收進 +N
+  const looks = b.cmds.filter(c => !c.isChange)
+  looks.slice(0, 4).forEach(cmd)
+  if (looks.length > 4) files.push([` +${looks.length - 4}`, C.dim])
   for (const n of u.others.filter(x => FINDERS.includes(x))) files.push(...(files.length > 0 ? [[' ', C.dim]] as Line : []), [n, fileColor])
   if (files.length > 0) groups.push(files)
 

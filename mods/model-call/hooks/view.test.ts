@@ -20,9 +20,10 @@ test('累計列：檔案數而不是次數，沒用到的不顯示', () => {
   t.use.web = ['WebSearch', 'curl']
   t.use.skill = ['zsh-rule']
   t.use.mcp = ['notion']
-  t.use.bash = { calls: 9, acts: ['git', 'curl', 'git commit', 'docker', 'git push'], searches: ['/s'], hosts: [], reads: ['/c'], news: ['/d'], mods: [], dels: [] }
+  t.use.bash = { calls: 9, acts: ['git', 'curl', 'git commit', 'docker', 'git push'], searches: ['/s'], hosts: [], reads: ['/c'], news: ['/d'], mods: [], dels: [],
+    cmds: [{ name: 'grep', isChange: false, files: ['/c'], dirs: ['/s'] }, { name: 'cat', isChange: false, files: [], dirs: [] }, { name: 'echo>', isChange: true, files: ['/d'], dirs: [] }] }
   expect(plainLine(headLine(t, DEFAULTS), 200)).toBe(
-    '⏵⏵ model-call  Edit×2檔 Bash約讀×1檔 Bash查×1處 Bash增×1檔 │ Web: WebSearch curl │ Run: git(commit push) docker │ Skills: zsh-rule │ MCPs: notion')
+    '⏵⏵ model-call  Edit×2檔 echo>×1檔 grep×1檔1處 cat │ Web: WebSearch curl │ Run: git(commit push) docker │ Skills: zsh-rule │ MCPs: notion')
   // 沒上網就沒有 Web 區塊
   const only = turn()
   only.use.edit = ['/a']
@@ -48,6 +49,22 @@ test('區塊顏色依出現順序取色盤，標籤與數字用暗灰', () => {
   // 沒有檔案區塊時，後面的往前遞補
   t.use.edit = []
   expect(colorOf(headLine(t, DEFAULTS), 'zsh-rule')).toBe(P[0])
+})
+
+test('Bash 的檔案記在實際的指令上', () => {
+  const run = (c: string, before: [string, boolean][] = [], after: [string, boolean][] = [], diff?: object) => {
+    const u = emptyUse()
+    addBash(u, parseBash(c, '/w'), new Map(before), new Map(after), diff, false)
+    return u.bash.cmds.map(x => `${x.isChange ? '!' : ''}${x.name}:${x.files.length}:${x.dirs.length}`)
+  }
+  expect(run('cat a.md b.md | grep foo | head -5; cat a.md; sed -n 1,5p c.ts; rg foo src; ls')).toEqual(['cat:2:0', 'sed:1:0', 'rg:0:1', 'ls:0:1'])
+  expect(run('cat *.md; cat /tmp/x')).toEqual(['cat:0:0'])
+  expect(run("sed -i '' s/a/b/ c.ts; echo x > d; rm e", [['/w/c.ts', true], ['/w/d', false], ['/w/e', true]], [['/w/c.ts', true], ['/w/d', true], ['/w/e', false]]))
+    .toEqual(['!sed -i:1:0', '!echo>:1:0', '!rm:1:0'])
+  expect(run('mv a b', [['/w/a', true], ['/w/b', false]], [['/w/a', false], ['/w/b', true]], { createdFiles: ['/w/b'], deletedFiles: ['/w/a'] })).toEqual(['!mv:1:0'])
+  // 腳本改的檔案，記在執行它的程式上；分不出是誰就寫 Bash
+  expect(run('python3 gen.py', [], [], { changedFiles: ['/w/p', '/w/q'] })).toEqual(['!python3:2:0'])
+  expect(run('python3 gen.py; npm run build', [], [], { changedFiles: ['/w/p'] })).toEqual(['!Bash:1:0'])
 })
 
 test('什麼算上網查資料', () => {

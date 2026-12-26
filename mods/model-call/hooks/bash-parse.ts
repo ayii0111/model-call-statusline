@@ -10,6 +10,7 @@ export type BashFacts = {
   searches: string[]     // 搜尋或列出的目錄（rg、fd、ls…）
   writes: string[]       // 寫入的檔案；新增或修改要看執行前檔案在不在
   deletes: string[]      // 刪除或搬走的檔案
+  via: Via[]             // 上面四種各是哪個指令做的
   hosts: string[]        // 指令上寫出來的外部主機（不含本機）
   webs: string[]         // 連到外部網址的程式（curl、wget、帶網址參數的腳本）
   isOnline: boolean      //會連網（curl、git push、npm install、gh…）
@@ -18,6 +19,9 @@ export type BashFacts = {
   isOpaque: boolean      // 有內部行為看不到的程式
   unresolved: number     // 展不開的路徑數
 }
+
+// cmd 是給人看的指令名：cat、sed -i、echo>（導向寫檔）。path 是空字串代表路徑展不開
+export type Via = { kind: 'read' | 'search' | 'write' | 'delete'; cmd: string; path: string }
 
 type Word = { text: string; isDynamic: boolean; isQuoted: boolean }
 type Cmd = { words: Word[]; redirs: { op: string; target: Word }[]; hasStdin?: boolean }
@@ -294,7 +298,7 @@ function operands(rest: Word[], prog: string): { args: Word[]; opts: Map<string,
 }
 
 export function parseBash(command: string, cwd = '', home = ''): BashFacts {
-  const f: BashFacts = { reads: [], searches: [], writes: [], deletes: [], hosts: [], webs: [], isOnline: false, progs: [], acts: [], isOpaque: false, unresolved: 0 }
+  const f: BashFacts = { reads: [], searches: [], writes: [], deletes: [], via: [], hosts: [], webs: [], isOnline: false, progs: [], acts: [], isOpaque: false, unresolved: 0 }
   const cmds: Cmd[] = []
   const vars = new Map<string, string[]>()
   if (home) vars.set('HOME', [home])
@@ -320,11 +324,19 @@ export function parseBash(command: string, cwd = '', home = ''): BashFacts {
     if (!m) return [text]
     return (vars.get(m[1]!) ?? []).flatMap(v => spread(text.split(m[0]).join(v)))
   }
+  // 目前這個指令要顯示的名稱；空字串 = 不記
+  let cmd = ''
+  const note = (list: string[], path: string) => {
+    if (cmd === '') return
+    const kind = list === f.reads ? 'read' : list === f.searches ? 'search' : list === f.writes ? 'write' : 'delete'
+    if (!f.via.some(v => v.kind === kind && v.cmd === cmd && v.path === path)) f.via.push({ kind, cmd, path })
+  }
+  const miss = (list: string[]) => { f.unresolved++; note(list, '') }
   const put = (list: string[], w: Word | null | undefined) => {
     if (!w || w.text === '-' || (w.text === '' && !w.isDynamic) || w.text.startsWith('/dev/')) return
     const isRelative = !/^([/~]|[A-Za-z]:)/.test(w.text)
-    if (w.isDynamic || (!w.isQuoted && /[*?[{]/.test(w.text)) || (dir === null && isRelative)) { f.unresolved++; return }
-    for (const t of spread(w.text)) add(list, resolve(t))
+    if (w.isDynamic || (!w.isQuoted && /[*?[{]/.test(w.text)) || (dir === null && isRelative)) { miss(list); return }
+    for (const t of spread(w.text)) { add(list, resolve(t)); note(list, resolve(t)) }
   }
 
   for (const c of cmds) {
@@ -346,8 +358,14 @@ export function parseBash(command: string, cwd = '', home = ''): BashFacts {
     }
     const head = ws[0]
     const prog = head ? base(head.text) : ''
-    if (prog !== '[[' && prog !== '[') for (const r of c.redirs) put(r.op.startsWith('>') ? f.writes : f.reads, r.target)
+    const shown = head && !head.isDynamic && /^[A-Za-z_][\w.+@-]*$/.test(prog) ? prog : ''
+    if (prog !== '[[' && prog !== '[') for (const r of c.redirs) {
+      const isWrite = r.op.startsWith('>')
+      cmd = isWrite ? `${shown}>` : shown || '<'
+      put(isWrite ? f.writes : f.reads, r.target)
+    }
     if (!head) continue
+    cmd = shown
     const rest = ws.slice(1)
     if (prog === 'cd') {
       const to = rest.find(w => !w.text.startsWith('-'))
@@ -363,7 +381,7 @@ export function parseBash(command: string, cwd = '', home = ''): BashFacts {
 
     if (READERS.has(prog)) {
       for (const a of args) put(f.reads, a)
-      if (isPiped) f.unresolved++
+      if (isPiped) miss(f.reads)
       if (prog === 'sort') put(f.writes, opts.get('-o'))
     } else if (SCRIPT_FIRST.has(prog)) {
       const isInPlace = /sed$|^yq$/.test(prog) && has(/^-[a-zA-Z]*i|^--in-place/)
@@ -374,21 +392,22 @@ export function parseBash(command: string, cwd = '', home = ''): BashFacts {
       // jq -n 不讀檔；--arg 之類後面跟的是名稱與值，分不清就不猜
       if (prog === 'jq' && has(/^-[a-zA-Z]*n|^--(arg|args|argjson|slurpfile|rawfile)/)) files = []
       if (/awk$/.test(prog)) files = files.filter(x => !/^\w+=/.test(x.text))
+      if (isInPlace) cmd = `${prog} -i`
       for (const a of files) put(isInPlace ? f.writes : f.reads, a)
-      if (isPiped) f.unresolved++
+      if (isPiped) miss(isInPlace ? f.writes : f.reads)
     } else if (GREPS.has(prog)) {
       const files = opts.has('-e') || opts.has('-f') || opts.has('--files') ? args : args.slice(1)
       const isRecursive = prog === 'rg' || prog === 'ag' || has(/^-[a-zA-Z]*[rR]|^--recursive/)
       // 遞迴搜尋時，有副檔名的當檔案，其餘當目錄
       for (const a of files) put(isRecursive && !/\.\w+$/.test(a.text) ? f.searches : f.reads, a)
       // 沒指定範圍就是搜目前目錄
-      if (files.length === 0 && isRecursive && !c.hasStdin && !isPiped && dir) add(f.searches, dir)
-      if (isPiped) f.unresolved++
+      if (files.length === 0 && isRecursive && !c.hasStdin && !isPiped && dir) { add(f.searches, dir); note(f.searches, dir) }
+      if (isPiped) miss(f.reads)
     } else if (LISTERS.has(prog)) {
       const cut = rest.findIndex(w => /^[-(!]/.test(w.text))
       const dirs = prog === 'fd' ? args.slice(1) : prog === 'find' ? rest.slice(0, cut < 0 ? rest.length : cut) : args
       for (const a of dirs) put(f.searches, a)
-      if (dirs.length === 0 && dir) add(f.searches, dir)
+      if (dirs.length === 0 && dir) { add(f.searches, dir); note(f.searches, dir) }
       if (rest.some(w => /^(-delete|-exec|-execdir|-x|-X)$/.test(w.text))) f.isOpaque = true
     } else if (prog === 'tee' || prog === 'touch') {
       for (const a of args) put(f.writes, a)
@@ -396,7 +415,8 @@ export function parseBash(command: string, cwd = '', home = ''): BashFacts {
       const dst = args[args.length - 1]
       if (args.length < 2 || !dst) continue
       for (const s of args.slice(0, -1)) {
-        if (prog === 'mv') put(f.deletes, s)
+        // 搬一個檔案只算一次，記在目的地
+        if (prog === 'mv') { cmd = ''; put(f.deletes, s); cmd = shown }
         // 目的地是目錄時，寫入的是目錄底下的同名檔案
         const isDir = args.length > 2 || dst.text.endsWith('/') || dst.text === '.'
         put(f.writes, isDir
@@ -405,7 +425,7 @@ export function parseBash(command: string, cwd = '', home = ''): BashFacts {
       }
     } else if (prog === 'rm' || prog === 'trash' || prog === 'rmdir') {
       for (const a of args) put(f.deletes, a)
-      if (isPiped) f.unresolved++
+      if (isPiped) miss(f.deletes)
     } else if (prog === 'curl' || prog === 'wget') {
       add(f.progs, prog)
       add(f.acts, prog)
