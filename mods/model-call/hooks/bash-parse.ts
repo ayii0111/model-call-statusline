@@ -11,7 +11,8 @@ export type BashFacts = {
   writes: string[]       // 寫入的檔案；新增或修改要看執行前檔案在不在
   deletes: string[]      // 刪除或搬走的檔案
   hosts: string[]        // 指令上寫出來的外部主機（不含本機）
-  isOnline: boolean      // 會連網（curl、git push、npm install、gh…）
+  webs: string[]         // 連到外部網址的程式（curl、wget、帶網址參數的腳本）
+  isOnline: boolean      //會連網（curl、git push、npm install、gh…）
   progs: string[]        // 其餘執行的程式（git、docker、python3…）
   isOpaque: boolean      // 有內部行為看不到的程式
   unresolved: number     // 展不開的路徑數
@@ -238,7 +239,7 @@ function operands(rest: Word[], prog: string): { args: Word[]; opts: Map<string,
 }
 
 export function parseBash(command: string, cwd = '', home = ''): BashFacts {
-  const f: BashFacts = { reads: [], searches: [], writes: [], deletes: [], hosts: [], isOnline: false, progs: [], isOpaque: false, unresolved: 0 }
+  const f: BashFacts = { reads: [], searches: [], writes: [], deletes: [], hosts: [], webs: [], isOnline: false, progs: [], isOpaque: false, unresolved: 0 }
   const cmds: Cmd[] = []
   const vars = new Map<string, string[]>()
   if (home) vars.set('HOME', [home])
@@ -354,8 +355,8 @@ export function parseBash(command: string, cwd = '', home = ''): BashFacts {
         if (!w) continue
         const host = /^(?:https?:\/\/)?([^/:?#\s$]+)/i.exec(w.text)?.[1]
         // 網址是變數：知道有連線，不知道連去哪
-        if (host === undefined) { if (w.isDynamic) f.isOnline = true }
-        else if (!LOCAL_HOST.test(host)) { add(f.hosts, host); f.isOnline = true }
+        if (host === undefined) { if (w.isDynamic) { add(f.webs, prog); f.isOnline = true } }
+        else if (!LOCAL_HOST.test(host)) { add(f.hosts, host); add(f.webs, prog); f.isOnline = true }
       }
       put(f.writes, opts.get('-o') ?? opts.get('--output') ?? opts.get('-O') ?? opts.get('--output-document'))
     } else {
@@ -363,7 +364,11 @@ export function parseBash(command: string, cwd = '', home = ''): BashFacts {
       // 參數直接是網址（python fetch.py https://…），多半就是要連過去
       for (const w of args) {
         const host = /^https?:\/\/([^/:?#\s$]+)/i.exec(w.text)?.[1]
-        if (host !== undefined && !LOCAL_HOST.test(host)) { add(f.hosts, host); f.isOnline = true }
+        if (host === undefined || LOCAL_HOST.test(host)) continue
+        add(f.hosts, host)
+        f.isOnline = true
+        // git clone 網址之類是取程式碼，不算上網查資料
+        if (!TRANSPARENT.has(prog)) add(f.webs, prog)
       }
       const sub = args.find(a => /^[a-z][\w-]*$/.test(a.text))?.text ?? ''
       if (ONLINE_ALWAYS.has(prog) || ONLINE_SUB[prog]?.test(sub)) f.isOnline = true

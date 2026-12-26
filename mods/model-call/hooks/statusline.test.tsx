@@ -53,8 +53,9 @@ test('檔案數、上網工具與 Bash 拆解顯示在第一列', async ($, on) 
   await $.tool.call({ tool: 'Edit', file_path: '/w/a.ts', old_string: 'b', new_string: 'c' })
   await $.tool.call({ tool: 'WebFetch', url: 'https://example.com', prompt: 'x' })
   await $.tool.call({ tool: 'Bash', command: 'echo x > new.txt; echo y >> old.txt; cat b.md; git status' })
+  await $.tool.call({ tool: 'WebSearch', query: 'x', mode: 'standard', agentId: 'a1' })
   const all = await s.lines()
-  expect(all.some(l => l.includes('⏵⏵ Edit 1檔  WebFetch  Bash(git 讀約1 改1 增1)'))).toBe(true)
+  expect(all.some(l => l.includes('⏵⏵ Edit×1檔 Bash約讀×1檔 Bash改×1檔 Bash增×1檔 │ 上網: WebFetch WebSearch(代理) │ 執行: git'))).toBe(true)
   // 腳本舊有的那一列要濾掉，並清空它讀的檔案
   expect(all.some(l => l.includes('model-call  -'))).toBe(false)
   expect(s.writes['/h/.claude/statusline-model-call/view/s1.tsv']).toBe('')
@@ -68,7 +69,6 @@ test('同一個程式連續失敗才提醒，成功後消失', async ($, on) => 
   await $.tool.call({ tool: 'Bash', command: 'docker bad' })
   const two = await s.lines()
   expect(two.some(l => l.includes('✘ Bash docker 連續失敗 2 次：Error: port already in use'))).toBe(true)
-  expect(two.some(l => l.includes('✘ 2'))).toBe(true)
   // 空間只剩兩列時，buty 佔一列，只留累計列
   expect((await s.lines(2)).some(l => l.includes('連續失敗'))).toBe(false)
   await $.tool.call({ tool: 'Bash', command: 'docker ps' })

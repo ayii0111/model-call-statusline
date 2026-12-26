@@ -3,7 +3,7 @@ import { expect, test } from 'claude-code/testing'
 import { parseBash } from './bash-parse'
 import { DEFAULTS, parseConfig } from './config'
 import { plainLine } from './layout'
-import { addBash, emptyUse, markResult, reasonOf, slowKind, slowLevel } from './usage'
+import { addBash, emptyUse, markResult, reasonOf, slowKind, slowLevel, webTools } from './usage'
 import { alertLine, headLine, pickRow, rowLine, stackView } from './view'
 import type { Turn } from '../types'
 
@@ -17,10 +17,23 @@ const done = (id: string, at: number, ms: number) => ({ kind: 'tool' as const, i
 test('累計列：檔案數而不是次數，沒用到的不顯示', () => {
   const t = turn()
   t.use.edit = ['/a', '/b']
-  t.use.others = ['WebSearch']
-  t.use.bash = { calls: 9, progs: ['git', 'docker'], hosts: [], reads: ['/c'], news: ['/d'], mods: [], dels: [] }
-  t.fails.total = 2
-  expect(plainLine(headLine(t, DEFAULTS), 200)).toBe('⏵⏵ Edit 2檔  WebSearch  Bash(git docker 讀約1 增1) │ ✘ 2')
+  t.use.web = ['WebSearch', 'curl']
+  t.use.skill = ['zsh-rule']
+  t.use.mcp = ['notion']
+  t.use.bash = { calls: 9, progs: ['git', 'curl', 'docker'], hosts: [], reads: ['/c'], news: ['/d'], mods: [], dels: [] }
+  expect(plainLine(headLine(t, DEFAULTS), 200)).toBe(
+    '⏵⏵ Edit×2檔 Bash約讀×1檔 Bash增×1檔 │ 上網: WebSearch curl │ 執行: git docker │ Skills: zsh-rule │ MCPs: notion')
+  expect(plainLine(headLine(turn(), DEFAULTS), 200)).toBe('⏵⏵ 上網: 無')
+})
+
+test('什麼算上網查資料', () => {
+  const bash = (c: string) => webTools('Bash', parseBash(c, '/w'))
+  expect(bash('curl -s https://example.com')).toEqual(['curl'])
+  expect(bash('curl -s http://localhost:3000; git push')).toEqual([])
+  expect(bash('git clone https://github.com/a/b')).toEqual([])
+  expect(bash('python3 fetch.py https://example.com')).toEqual(['python3'])
+  expect(webTools('mcp__claude-in-chrome__navigate')).toEqual(['claude-in-chrome'])
+  expect(webTools('mcp__notion__search')).toEqual([])
 })
 
 test('太短的步驟不顯示；跑完的工具留 3 秒才換', () => {

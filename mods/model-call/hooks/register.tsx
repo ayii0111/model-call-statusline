@@ -39,14 +39,14 @@ import type { BashFacts } from './bash-parse'
 import { DEFAULTS, excluded, parseConfig } from './config'
 import type { Config } from './config'
 import { fitLine, hex, plainLine, tsvLine } from './layout'
-import { add, addBash, emptyUse, failKey, isNotRun, isTemp, markResult, slowKind, slowLevel } from './usage'
+import { add, addBash, emptyUse, failKey, isNotRun, isTemp, markResult, slowKind, slowLevel, webTools } from './usage'
 import type { EditDiff } from './usage'
 import { DIFF_TOOLS, buildView, foldMerge, pickRow, recordLine, splitTurns, stackView, toolLabel } from './view'
 import type { Row } from './view'
 import type { HistItem, Turn } from '../types'
 
 // 欄位有變動時換 shape，舊版存的值就不會被拿來用
-const turnAtom = atom({ plugin: 'model-call', key: 'turn' } as const, null, { shape: 'turn-2' })
+const turnAtom = atom({ plugin: 'model-call', key: 'turn' } as const, null, { shape: 'turn-3' })
 const viewAtom = atom({ plugin: 'model-call', key: 'view' } as const, null, { shape: 'view-1' })
 
 // 紀錄保留的筆數（含分隔線）。狀態列只看最近一輪，多留是給 /calls 往回翻。
@@ -535,7 +535,10 @@ export const register: Register = on => {
     // 子代理的工具不進主線的累計與紀錄，只更新它自己那一列「正在做什麼」。
     if (e.agentId !== undefined) {
       const aid = e.agentId
+      // 上網是例外：第一列會寫「上網: 無」，漏算子代理就成了誤報
+      const webs = webTools(name, name === 'Bash' && typeof args.command === 'string' ? parseBash(args.command) : undefined)
       await mut($, t => {
+        for (const w of webs) add(t.use.web, `${w}(代理)`)
         const a = t.agents.find(x => x.id === aid)
         if (a) { a.calls += 1; a.cur = { name, param, start }; a.lastEventAt = start }
       }).catch(() => {})
@@ -565,7 +568,11 @@ export const register: Register = on => {
       }
       await mut($, t => {
         const u = t.use
-        if (name.startsWith('mcp__')) {
+        const webs = excluded(name, cfg.ex.tool) ? [] : webTools(name, facts)
+        for (const w of webs) add(u.web, w)
+        if (webs.length > 0 && name !== 'Bash') {
+          // 已列在上網區塊，不重複列到別處
+        } else if (name.startsWith('mcp__')) {
           const server = toolLabel(name)
           if (!excluded(server, cfg.ex.mcp)) add(u.mcp, server)
         } else if (name === 'Skill') {

@@ -65,6 +65,7 @@ export type Use = {
   edit: string[]
   write: string[]
   read: string[]
+  web: string[]      // 上網用的工具，依第一次使用的順序；子代理用的加註「(代理)」
   others: string[]   // 其餘內建工具的名稱
   mcp: string[]      // server 名
   skill: string[]    // 只記自動觸發的

@@ -1,6 +1,6 @@
 // 組出要顯示的各列。狀態列與 /calls 共用紀錄列的排版。
 //
-//   ⏵⏵ Edit 3檔  Read 5檔  WebSearch  Bash(git docker 讀約4) │ 🎯 zsh-rule │ ✘ 2   ← 本輪累計
+//   ⏵⏵ Edit×3檔 Bash約讀×4檔 │ 上網: WebSearch curl │ 執行: git │ Skills: zsh-rule  ← 本輪累計
 //   ● Bash  啟動資料庫容器  ·  48s                                                 ← 當前步驟
 //   ✘ Bash docker 連續失敗 3 次：port already in use                               ← 需要注意的事
 
@@ -21,6 +21,11 @@ export const toolLabel = (name: string) => (name.startsWith('mcp__') ? name.spli
 // ============================================================
 // 累計列
 // ============================================================
+// 工具名與檔案數之間的記號；後面一律帶「檔」，不會誤看成次數
+const TIMES = '×'
+// 查找檔案的內建工具，歸在檔案區塊
+const FINDERS = ['Grep', 'Glob']
+
 function few(items: string[], max: number): string[] {
   return items.length <= max ? items : [...items.slice(0, max), `+${items.length - max}`]
 }
@@ -29,37 +34,38 @@ export function headLine(t: Turn | null, C: Config): Line {
   const line: Line = [['⏵⏵', C.prefix], [' ', C.dim]]
   if (t === null) return [...line, ['model-call', C.dim]]
   const u = t.use
-  const groups: Line[] = []
-
-  const tools: Line = []
-  const color = C.palette[0] ?? C.tool
-  const tool = (name: string, detail = '') => {
-    if (tools.length > 0) tools.push(['  ', C.dim])
-    tools.push([name, color])
-    if (detail) tools.push([detail, C.main])
-  }
-  if (u.edit.length > 0) tool('Edit', ` ${u.edit.length}檔`)
-  if (u.write.length > 0) tool('Write', ` ${u.write.length}檔`)
-  if (u.read.length > 0) tool('Read', ` ${u.read.length}檔`)
-  for (const n of u.others) tool(n)
   const b = u.bash
-  if (b.calls > 0) {
-    const parts = [...few(b.progs, 4), ...few(b.hosts, 2)]
-    // 讀檔是從指令文字推測的，腳本內部讀了什麼看不到，所以標「約」
-    if (b.reads.length > 0) parts.push(`讀約${b.reads.length}`)
-    if (b.mods.length > 0) parts.push(`改${b.mods.length}`)
-    if (b.news.length > 0) parts.push(`增${b.news.length}`)
-    if (b.dels.length > 0) parts.push(`刪${b.dels.length}`)
-    tool('Bash', parts.length > 0 ? `(${parts.join(' ')})` : '')
-  }
-  if (tools.length > 0) groups.push(tools)
-  const named: [string, string[]][] = [['🔌', u.mcp], ['🎯', u.skill], ['🤖', u.agent]]
-  named.forEach(([icon, items], i) => {
-    if (items.length > 0) groups.push([[`${icon} `, C.dim], [items.join(' '), C.palette[i + 1] ?? C.tool]])
-  })
-  if (t.fails.total > 0) groups.push([[`✘ ${t.fails.total}`, C.err]])
+  const groups: Line[] = []
+  const colorAt = (i: number) => C.palette[i % Math.max(1, C.palette.length)] ?? C.tool
 
-  if (groups.length === 0) return [...line, [t.isRunning ? '…' : '沒有調用工具', C.dim]]
+  // 本地檔案：每個工具動到幾個檔案（同一檔只算一次）
+  const files: Line = []
+  const file = (name: string, n: number, color = colorAt(0)) => {
+    if (n === 0) return
+    if (files.length > 0) files.push([' ', C.dim])
+    files.push([name, color], [TIMES, C.dim], [`${n}檔`, C.main])
+  }
+  file('Edit', u.edit.length)
+  file('Write', u.write.length)
+  file('Read', u.read.length)
+  // 讀檔是從指令文字推測的，腳本內部讀了什麼看不到，所以標「約」
+  file('Bash約讀', b.reads.length)
+  file('Bash改', b.mods.length)
+  file('Bash增', b.news.length)
+  file('Bash刪', b.dels.length)
+  for (const n of u.others.filter(x => FINDERS.includes(x))) files.push(...(files.length > 0 ? [[' ', C.dim]] as Line : []), [n, colorAt(0)])
+  if (files.length > 0) groups.push(files)
+
+  // 上網：沒有也寫出來，依第一次使用的順序排列
+  groups.push(u.web.length > 0 ? [['上網: ', C.dim], [u.web.join(' '), colorAt(1)]] : [['上網: 無', C.dim]])
+
+  const rest: [string, string[]][] = [
+    ['執行: ', few([...b.progs.filter(p => !u.web.includes(p)), ...u.others.filter(x => !FINDERS.includes(x))], 5)],
+    ['Skills: ', u.skill], ['MCPs: ', u.mcp], ['Agents: ', u.agent],
+  ]
+  rest.forEach(([label, items], i) => {
+    if (items.length > 0) groups.push([[label, C.dim], [items.join(' '), colorAt(i + 2)]])
+  })
   groups.forEach((g, i) => {
     if (i > 0) line.push([' │ ', C.sep])
     line.push(...g)

@@ -4,12 +4,21 @@ import type { BashFacts } from './bash-parse'
 import type { Fails, SlowKind, Use } from '../types'
 
 export const emptyUse = (): Use => ({
-  edit: [], write: [], read: [], others: [], mcp: [], skill: [], agent: [],
+  edit: [], write: [], read: [], web: [], others: [], mcp: [], skill: [], agent: [],
   bash: { calls: 0, progs: [], hosts: [], reads: [], news: [], mods: [], dels: [] },
 })
 
 export const add = (list: string[], v: string) => { if (v !== '' && !list.includes(v)) list.push(v) }
 const drop = (list: string[], v: string) => { const i = list.indexOf(v); if (i >= 0) list.splice(i, 1) }
+
+// 這次呼叫用什麼上網查資料；空陣列 = 沒有。
+// Bash 直接寫程式名（curl），不加 Bash 前綴。git push、npm install 這類只是連網，不算查資料。
+export function webTools(name: string, f?: BashFacts): string[] {
+  if (name === 'WebSearch' || name === 'WebFetch') return [name]
+  if (name === 'Bash') return f?.webs ?? []
+  if (name.startsWith('mcp__') && /chrome|browser/i.test(name.split('__')[1] ?? '')) return [name.split('__')[1]!]
+  return []
+}
 
 // 暫存區的檔案不計：多半是模型自己的中間產物，混進來會蓋掉真正動到的檔案
 export const isTemp = (p: string) => /^(\/private)?\/(tmp|var\/folders)\/|[\\/]AppData[\\/]Local[\\/]Temp[\\/]/i.test(p)
