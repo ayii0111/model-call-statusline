@@ -59,7 +59,8 @@ export function groupActs(acts: string[], web: string[]): string[] {
 export function headLine(t: Turn | null, C: Config, now = 0): Line {
   // 名稱固定顯示，不為了省空間拿掉
   const name: Line = [['⏵⏵ model-call', C.prefix]]
-  if (t === null) return name
+  // 新的 session、還沒有任何一輪：補上 -，與 Files: 標籤同色
+  if (t === null) return [...name, ['  ', C.dim], ['-', C.dim]]
   const use = useLine(t.use, C)
   // 剛送出、還沒有內容：每秒 . .. ... 循環，看得出有在跑
   if (use.length === 0 && t.isRunning) use.push(['  ', C.dim], ['.'.repeat(Math.max(0, Math.floor((now - t.startedAt) / 1000)) % 3 + 1), C.dim])

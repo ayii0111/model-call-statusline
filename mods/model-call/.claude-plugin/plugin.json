@@ -1,6 +1,6 @@
 {
   "name": "model-call",
-  "version": "0.7.2",
+  "version": "0.7.3",
   "description": "在狀態列顯示本輪動了哪些檔案、上網、執行的程式、skill、MCP，以及當前步驟、連續失敗與耗時異常",
   "types": "./types/index.d.ts"
 }
