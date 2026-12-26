@@ -3,7 +3,7 @@ import { expect, mock, test } from 'claude-code/testing'
 // 從事件一路到畫面：模擬引擎送出工具事件，檢查狀態列畫出什麼
 const BUTY = '⬢ buty'
 
-async function setup($: any, on: any, results: (e: any) => any = () => ({ result: {} })) {
+async function setup($: any, on: any, results: (e: any) => any = () => ({ result: {} }), readFile: (path: string) => string = () => '') {
   const files = new Set<string>(['/w/old.txt'])
   const writes: Record<string, string> = {}
   const clock = mock.clock(on)
@@ -12,12 +12,12 @@ async function setup($: any, on: any, results: (e: any) => any = () => ({ result
   on('session.id', () => ({ value: 's1' }))
   on('session.cwd', () => ({ value: '/w' }))
   on('command.register', () => ({ value: { command: 'x' } }))
-  on('fs.read', () => ({ value: '' }))
+  on('fs.read', (_: unknown, e: any) => ({ value: readFile(e.path) }))
   on('fs.exists', (_: unknown, e: any) => ({ value: files.has(e.path) }))
   on('fs.write', (_: unknown, e: any) => { writes[e.path] = String(e.content ?? e.data ?? e.text ?? ''); return { value: undefined } })
   on('tool.call', (_: unknown, e: any) => results({ ...e, files }))
   on('turn.start', (_: unknown, e: any) => e)
-  on('turn.complete', (_: unknown, e: any) => e)
+  on('turn.complete', (_: unknown, e: any) => ({ text: e.answer ?? '' }))
   await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
   const lines = async (maxRows = 5): Promise<string[]> => {
     await clock.advance(300)
@@ -59,6 +59,80 @@ test('檔案數、上網工具與 Bash 拆解顯示在第一列', async ($, on) 
   // 腳本舊有的那一列要濾掉，並清空它讀的檔案
   expect(all.some(l => l.includes('model-call  -'))).toBe(false)
   expect(s.writes['/h/.claude/statusline-model-call/view/s1.tsv']).toBe('')
+})
+
+test('子代理分開統計，結束後不再佔一列', async ($, on) => {
+  on('agent.spawn', () => ({ model: 'claude-haiku-5-5', agentId: 'a1' }))
+  on('agent.report', (_: unknown, e: any) => ({ text: e.text }))
+  const s = await setup($, on)
+  await begin($)
+  await $.agent.spawn({ tool_use_id: 'x', prompt: 'p', description: '找檔案', subagentType: 'Explore', provider: { plugin: 'engine', tier: 'core' } } as any)
+  await $.tool.call({ tool: 'Read', file_path: '/w/a.ts', agentId: 'a1' })
+  const live = await s.lines()
+  expect(live.some(l => /🤖 Explore \d+s  Read×1檔/.test(l))).toBe(true)
+  // 主線的累計不含子代理讀的檔案
+  expect(live.some(l => l.startsWith('⏵⏵ model-call') && l.includes('Read'))).toBe(false)
+  await $.agent.report({ agentId: 'a1', subagentType: 'Explore', provider: { plugin: 'engine', tier: 'core' }, status: 'completed', text: 'ok' })
+  expect((await s.lines()).some(l => l.includes('🤖'))).toBe(false)
+})
+
+test('背景任務：啟動後顯示，收到結束通知才移除', async ($, on) => {
+  on('prompt.submit', (_: unknown, e: any) => ({ text: e.text }))
+  const s = await setup($, on, () => ({ result: { backgroundTaskId: 'b1' }, text: '' }))
+  await begin($)
+  await $.tool.call({ tool: 'Bash', command: 'npm run dev', description: '跑伺服器', run_in_background: true })
+  await $.turn.complete({ turnId: 't1', isAborted: false, answer: '' } as any)
+  expect((await s.lines()).some(l => l.includes('⧗ 背景 1  跑伺服器'))).toBe(true)
+  await $.prompt.submit({ text: '<task-notification><task-id>b1</task-id></task-notification>', wait: false, isMeta: true, origin: { kind: 'task-notification' } } as any)
+  const woken = await s.lines()
+  expect(woken.some(l => l.includes('⧗'))).toBe(false)
+  // 背景任務喚醒的，接續原本那一輪；用戶自己提問才重新累計
+  expect(woken.some(l => l.includes('Run: npm(dev)'))).toBe(true)
+  await $.turn.complete({ turnId: 't1', isAborted: false, answer: '' } as any)
+  await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } } as any)
+  expect((await s.lines()).some(l => l.includes('Run: npm'))).toBe(false)
+})
+
+test('面板：畫得出來，點標題會收合', async ($, on) => {
+  const s = await setup($, on)
+  await begin($)
+  await $.tool.call({ tool: 'Edit', file_path: '/w/src/a.ts', old_string: 'a', new_string: 'b' })
+  await s.clock.advance(300)
+  const ui = await $.ui.mount({
+    plugin: 'model-call', component: 'Pane', requestId: 'model-call', surface: 'terminal',
+    props: { title: 'model-call', isFocused: true, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 20 }, view: {} },
+  } as any)
+  const has = async (re: RegExp) => (await ui.findAll({ type: 'Text' })).some((x: any) => re.test(x.text))
+  expect(await has(/修改 src\/a\.ts  Edit/)).toBe(true)
+  await ui.press({ key: 'files' })
+  await s.clock.advance(300)
+  expect(await has(/src\/a\.ts/)).toBe(false)
+  expect(await has(/▸ 檔案 1/)).toBe(true)
+  await ui.unmount()
+})
+
+test('螢幕上鎖時不再每秒更新，解鎖後恢復', async ($, on) => {
+  let state = 'locked'
+  let checks = 0
+  // 每次重畫都會讀設定檔，用它數重畫的次數
+  let draws = 0
+  on('fs.stat', () => ({ value: { mtimeMs: Date.now(), kind: 'file', size: 1, isLink: false } }))
+  const s = await setup($, on, undefined, path => {
+    if (path.endsWith('/config.sh')) draws++
+    if (!path.endsWith('/screen')) return ''
+    checks++
+    return state
+  })
+  await begin($)
+  await s.clock.advance(1000)
+  checks = draws = 0
+  await s.clock.advance(20_000)
+  expect([checks, draws]).toEqual([4, 0])   // 每 5 秒只看一次有沒有解鎖，完全不重畫
+  state = 'unlocked'
+  await s.clock.advance(5000)
+  checks = draws = 0
+  await s.clock.advance(10_000)
+  expect([checks, draws]).toEqual([2, 10])  // 恢復每秒重畫
 })
 
 test('同一個程式連續失敗才提醒，成功後消失', async ($, on) => {

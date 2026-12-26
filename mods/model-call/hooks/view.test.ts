@@ -3,13 +3,15 @@ import { expect, test } from 'claude-code/testing'
 import { parseBash } from './bash-parse'
 import { DEFAULTS, parseConfig } from './config'
 import { plainLine } from './layout'
-import { addBash, emptyUse, markResult, reasonOf, slowKind, slowLevel, webTools } from './usage'
-import { alertLine, headLine, pickRow, rowLine, stackView } from './view'
+import { SCREEN_MAX_AGE_MS, isLocked, parseMode } from './clock'
+import { panelSections } from './panel'
+import { addBash, emptyUse, markResult, reasonOf, slowKind, slowLevel, useStart, webTools } from './usage'
+import { alertLine, buildView, headLine, pickRow, rowLine, stackView, useLine } from './view'
 import type { Turn } from '../types'
 
 const turn = (over: Partial<Turn> = {}): Turn => ({
   startedAt: 0, isRunning: true, lastEventAt: 0, attr: '', use: emptyUse(), fails: { total: 0, streaks: [] }, slowest: null,
-  live: null, running: [], agents: [], hist: [], ...over,
+  live: null, running: [], agents: [], bg: [], blocked: null, hist: [], ...over,
 })
 const run = (id: string, start: number) => ({ id, name: 'Bash', param: id, attr: '', start, genMs: 0, slow: 'run' as const })
 const done = (id: string, at: number, ms: number) => ({ kind: 'tool' as const, id, name: 'Bash', param: id, attr: '', isError: false, ms, genMs: 0, at })
@@ -137,8 +139,52 @@ test('Bash 動到的檔案：新增、修改、刪除，暫存區不計', () => 
   expect([u.bash.news, u.bash.mods]).toEqual([['/w/new.txt', '/w/q.py'], ['/w/old.txt', '/w/p.py']])
 })
 
+test('思考標出模型與深度，MCP 依服務彙整', () => {
+  const r = pickRow(null, turn({ model: 'claude-opus-5-6[1m]', effort: 'high', live: { phase: 'thinking', since: 0, chars: 0 } }), 3000)
+  expect(plainLine(rowLine(r!, DEFAULTS, 0), 80)).toBe('● 思考中  opus-5-6 high  ·  3s')
+  const u = emptyUse()
+  useStart(u, 'mcp__claude_ai_Notion__notion-search', {}, undefined, DEFAULTS.ex)
+  useStart(u, 'mcp__claude_ai_Notion__notion-fetch', {}, undefined, DEFAULTS.ex)
+  expect(plainLine(useLine(u, DEFAULTS), 80)).toBe('  MCPs: claude_ai_Notion(search fetch)')
+})
+
+test('提醒：被 hook 擋下最優先；背景任務沒有提醒時才獨佔一列', () => {
+  const t = turn({ bg: [{ id: 'b', name: '跑伺服器', start: 0 }] })
+  expect(plainLine(buildView(t, null, DEFAULTS, false, 0).alert!, 80)).toMatch(/^⧗ 背景 1  跑伺服器  ·  \d\d:\d\d 開始$/)
+  t.blocked = { name: 'Bash', reason: '不准' }
+  expect(plainLine(buildView(t, null, DEFAULTS, false, 0).alert!, 80)).toBe('⛔ Bash 被 hook 擋下：不准  ⧗ 背景 1')
+})
+
+test('面板：檔案分增改刪讀查，失敗附原因，跑過的腳本看得到指令', () => {
+  const t = turn({ hist: [
+    { ...done('跑測試', 1, 60_000), slow: 'run', detail: 'python3 t.py', isError: true, why: 'Error: x' },
+    { ...done('查', 2, 10), name: 'WebSearch', web: ['WebSearch'], detail: 'claude mod' },
+  ] })
+  t.use.edit = ['/w/src/a.ts', '/w/new.ts']
+  t.use.write = ['/w/new.ts']
+  t.use.created = ['/w/new.ts']
+  t.use.read = ['/w/src/a.ts', '/h/x.md']
+  t.use.bash.dels = ['/w/old']
+  t.use.bash.searches = ['/w']
+  t.use.bash.cmds = [{ name: 'rm', isChange: true, files: ['/w/old'], dirs: [] }, { name: 'rg', isChange: false, files: [], dirs: ['/w'] }]
+  const s = panelSections(t, DEFAULTS, '/w', '/h', 0)
+  const rows = (k: string) => s.find(x => x.key === k)!.rows.map(l => plainLine(l, 100))
+  expect(s.map(x => `${x.title} ${x.count}`)).toEqual(['失敗 1', '耗時較久 1', '檔案 5', 'Web 1', 'Run 1'])
+  expect(rows('files')).toEqual(['新增 new.ts  Edit Write', '修改 src/a.ts  Edit', '刪除 old  rm', '讀取 ~/x.md  Read', '查找 .  rg'])
+  expect(rows('fail')).toEqual(['✘ Bash  跑測試  1m0s', '   Error: x'])
+  expect(rows('run')).toEqual(['✘ 跑測試  1m0s', '   $ python3 t.py'])
+  expect(rows('web')).toEqual(['✔ WebSearch  claude mod  0s'])
+})
+
+test('上鎖判斷：檔案太舊或內容不明，一律當作有人在看', () => {
+  expect(isLocked('locked\n', 0, 60_000)).toBe(true)
+  expect(isLocked('locked\n', 0, SCREEN_MAX_AGE_MS + 1)).toBe(false)
+  expect(isLocked('unlocked\n', 0, 0)).toBe(false)
+  expect(['on\n', 'off', '', 'xx'].map(parseMode)).toEqual(['on', 'off', 'auto', 'auto'])
+})
+
 test('空間不夠時，先捨歷史，再捨提醒', () => {
-  const v = { head: [['h', '']] as [string, string][], past: [[['p', '']]] as [string, string][][], row: [['r', '']] as [string, string][], alert: [['a', '']] as [string, string][] }
+  const v = { agent: null, head: [['h', '']] as [string, string][], past: [[['p', '']]] as [string, string][][], row: [['r', '']] as [string, string][], alert: [['a', '']] as [string, string][] }
   const text = (n: number) => stackView(v, n).map(l => l[0]![0]).join('')
   expect([0, 1, 2, 3, 4].map(text)).toEqual(['', 'h', 'hr', 'hra', 'hpra'])
 })

@@ -1,13 +1,18 @@
 /*
 ## 指令功能概述:
 model-call 在狀態列即時顯示本輪用了哪些工具、動了幾個檔案、當前步驟跑了多久，以及連續失敗與耗時異常。
-以下兩個指令用來翻看調用紀錄與切換歷史區的展開／收合；兩者都不算新的一輪，不會洗掉當前的累計列。
+/model-call 開啟展開面板，看最近一輪動了哪些檔案、查了什麼、跑了什麼、哪裡出錯，並可切換每秒更新。
+另外兩個指令用來翻看調用紀錄與切換歷史區的展開／收合。三者都不算新的一輪，不會洗掉當前的累計列。
 
 ## 所屬 plugin:
-model-call (v2 開發中，plugins-hybrid marketplace)
+model-call (plugins-hybrid marketplace)
 
 ## 指令用法:
-- 指令抽象格式: /calls [輪數|all] | /fold [expand|collapse|auto]
+- 指令抽象格式: /model-call [on|off|auto] | /calls [輪數|all] | /fold [expand|collapse|auto]
+- /model-call: 開啟展開面板；區塊標題可用滑鼠點擊展開／收合，Esc 關閉
+- /model-call auto: 每秒更新，螢幕上鎖時暫停（預設）；上鎖狀態來自 process-cost-trace，沒安裝就一直更新
+- /model-call on: 一律每秒更新
+- /model-call off: 不每秒更新，只在有新動作時更新。on／off／auto 對所有 session 有效
 - /calls: 列出最近 1 輪的工具調用紀錄
 - /calls <輪數>: 列出最近 N 輪的調用紀錄（舊的在上）；resume 或重開後，之前的紀錄不會保留
 - /calls all: 列出本 session 全部輪次的調用紀錄
@@ -36,23 +41,29 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import { parseBash } from './bash-parse'
 import type { BashFacts } from './bash-parse'
-import { DEFAULTS, excluded, parseConfig } from './config'
+import { isLocked, parseMode, screenFile } from './clock'
+import type { TickMode } from './clock'
+import { DEFAULTS, parseConfig } from './config'
 import type { Config } from './config'
 import { fitLine, hex, plainLine, tsvLine } from './layout'
-import { add, addBash, emptyUse, failKey, isNotRun, isTemp, markResult, slowKind, slowLevel, webTools } from './usage'
-import type { EditDiff } from './usage'
-import { DIFF_TOOLS, buildView, foldMerge, pickRow, recordLine, splitTurns, stackView, toolLabel } from './view'
+import { isOpen, panelSections } from './panel'
+import { add, detailOf, emptyUse, failKey, isNotRun, isTemp, markResult, reasonOf, slowKind, slowLevel, toolLabel, useEnd, useStart, webTools } from './usage'
+import { DIFF_TOOLS, buildView, foldMerge, pickRow, recordLine, splitTurns, stackView } from './view'
 import type { Row } from './view'
 import type { HistItem, Turn } from '../types'
 
 // 欄位有變動時換 shape，舊版存的值就不會被拿來用
-const turnAtom = atom({ plugin: 'model-call', key: 'turn' } as const, null, { shape: 'turn-5' })
-const viewAtom = atom({ plugin: 'model-call', key: 'view' } as const, null, { shape: 'view-1' })
+const turnAtom = atom({ plugin: 'model-call', key: 'turn' } as const, null, { shape: 'turn-6' })
+const viewAtom = atom({ plugin: 'model-call', key: 'view' } as const, null, { shape: 'view-2' })
+// 面板各區塊的展開狀態
+const panelAtom = atom({ plugin: 'model-call', key: 'panel' } as const, {}, { shape: 'panel-1' })
 
 // 紀錄保留的筆數（含分隔線）。狀態列只看最近一輪，多留是給 /calls 往回翻。
 const HIST_KEEP = 400
 const COMMAND = 'calls'
 const FOLD_COMMAND = 'fold'
+const PANEL_COMMAND = 'model-call'
+const PANE = 'model-call'
 const STREAM_THROTTLE_MS = 300
 // 重繪的最短間隔；期間的變化合併到下一次
 const VIEW_THROTTLE_MS = 250
@@ -142,15 +153,27 @@ const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T
 
 // 新的一輪：累計歸零，紀錄則接續上一輪，中間插一條分隔線。
 function freshTurn(now: number, prev: Turn | null): Turn {
-  const hist = prev?.hist ?? []
+  // 面板只看最近一輪，舊的詳細內容不留，狀態才不會越來越大
+  const hist = (prev?.hist ?? []).map(h => {
+    if (h.kind !== 'tool') return h
+    const { detail: _d, why: _w, ...rest } = h
+    return rest
+  })
   const last = hist[hist.length - 1]
   return {
     startedAt: now, isRunning: true, lastEventAt: now, attr: '',
     use: emptyUse(), fails: { total: 0, streaks: [] }, slowest: null,
-    live: null, running: [], agents: [],
+    live: null, running: [], model: prev?.model, effort: prev?.effort, blocked: null,
+    // 還在背景跑的，跨輪保留
+    agents: (prev?.agents ?? []).filter(a => a.endedAt === undefined), bg: prev?.bg ?? [],
     hist: last === undefined || last.kind === 'divider' ? hist : [...hist, { kind: 'divider', at: now }],
   }
 }
+
+// 不是用戶提問開始的（背景任務或子代理結束後自動喚醒）：接續原本那一輪，
+// 不然用戶那次提問的累計與面板內容，會在他還沒看之前就被洗掉。
+const wake = (now: number, prev: Turn | null): Turn =>
+  prev === null ? freshTurn(now, prev) : { ...prev, isRunning: true, endedAt: undefined, isAborted: undefined, live: null, running: [], lastEventAt: now }
 
 async function mut($: EngineInterface, fn: (t: Turn) => void) {
   const r = await update($, turnAtom, t => {
@@ -220,6 +243,8 @@ async function isExpandedNow($: EngineInterface, t: Turn | null): Promise<boolea
 }
 
 async function publish($: EngineInterface, force = false): Promise<void> {
+  // 螢幕上鎖，沒有人在看：不重畫；解鎖或這一輪結束時會補上
+  if (isDark && clock !== null) return
   const now = Date.now()
   if (!force && now - lastPublish < VIEW_THROTTLE_MS) {
     // 太密：排一次補畫，期間的變化一起帶上
@@ -247,17 +272,56 @@ async function publish($: EngineInterface, force = false): Promise<void> {
   } catch {}
 }
 
-// 時鐘只在這一輪進行中才跑：每秒一次，讓秒數前進
+// 時鐘只在這一輪進行中才跑：每秒一次，讓秒數前進。
+// 上鎖時改成每 5 秒看一次解鎖了沒，不重畫；設成 off 就完全不跑。
 let clock: { cancel: () => void } | null = null
+let isDark = false
+const CHECK_EVERY = 5
+
+const modeFile = async ($: EngineInterface) => `${await baseDir($)}/statusline-model-call/tick`
+
+async function tickMode($: EngineInterface): Promise<TickMode> {
+  try { return parseMode(await $.fs.read(await modeFile($))) } catch { return 'auto' }
+}
+
+async function isScreenLocked($: EngineInterface): Promise<boolean> {
+  try {
+    const path = screenFile(await homeDir($))
+    return isLocked(await $.fs.read(path), (await $.fs.stat(path)).mtimeMs, Date.now())
+  } catch { return false }
+}
 
 function startClock($: EngineInterface): void {
   if (clock !== null) return
-  clock = $.clock.every(1000, () => { void publish($, true) })
+  isDark = false
+  let beat = 0
+  const run = (ms: number) => {
+    const mine = $.clock.every(ms, () => { void tick() })
+    clock = mine
+    // 等待期間這一輪可能結束了，或時鐘已經換成別的
+    const isStale = () => clock !== mine
+    const tick = async () => {
+      if (ms > 1000 || beat++ % CHECK_EVERY === 0) {
+        const mode = await tickMode($)
+        const dark = mode === 'auto' && (await isScreenLocked($))
+        if (isStale()) return
+        if (mode === 'off') { mine.cancel(); isDark = false; clock = { cancel: () => {} }; return }
+        if (dark !== isDark) {
+          isDark = dark
+          mine.cancel()
+          run(dark ? CHECK_EVERY * 1000 : 1000)
+        }
+      }
+      if (!isDark) await publish($, true)
+    }
+  }
+  run(1000)
 }
 
 function stopClock(): void {
   clock?.cancel()
   clock = null
+  isDark = false
 }
 
 // ============================================================
@@ -267,6 +331,12 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     // 重新載入時這一輪可能還在跑
     if ((await read($, turnAtom))?.isRunning === true) startClock($)
+    await $.command.register({
+      name: PANEL_COMMAND,
+      description: '開啟面板：最近一輪動了哪些檔案、查了什麼、跑了什麼（on／off／auto 切換每秒更新）',
+      argumentHint: '[on|off|auto]',
+      immediate: true,
+    }).catch(() => {})
     await $.command.register({
       name: COMMAND,
       description: '列出最近幾輪對話的工具調用紀錄（預設 1 輪；all = 全部）',
@@ -306,6 +376,53 @@ export const register: Register = on => {
             {fitLine(l, cols).map(s => <Text color={hex(s[1])}>{s[0]}</Text>)}
           </Text>
         ))}
+      </Box>
+    )
+  })
+
+  // ---- /model-call [on|off|auto]：開面板，或切換每秒更新 ----
+  on('command.run', { command: PANEL_COMMAND }, async ($, e) => {
+    const arg = e.args.trim()
+    if (arg === '') {
+      const r = await $.ui.open({ id: PANE, title: 'model-call', focus: true, closeOnEscape: true, rows: 14, columns: 64 })
+      return r.isPlaced ? {} : { text: '目前的畫面放不下面板，請把視窗拉寬，或用 /calls 查看。' }
+    }
+    if (arg !== 'on' && arg !== 'off' && arg !== 'auto') return { text: `用法：/${PANEL_COMMAND} 開啟面板；/${PANEL_COMMAND} on｜off｜auto 切換每秒更新` }
+    await $.fs.write(await modeFile($), `${arg}\n`)
+    // 進行中的這一輪立刻套用
+    if (clock !== null) { stopClock(); startClock($) }
+    return { text: { on: '每秒更新：一律開啟', off: '每秒更新：關閉，只在有新動作時更新', auto: '每秒更新：自動，螢幕上鎖時暫停' }[arg] }
+  })
+
+  // ---- 面板：點區塊標題展開／收合 ----
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    const { Box, Button, Text } = $.ui.resolve(e)
+    const t = await read($, turnAtom)
+    const open = await read($, panelAtom)
+    const cfg = await loadConfig($)
+    const sections = panelSections(t, cfg, await $.session.cwd(), await homeDir($), Date.now())
+    const cols = Math.max(20, e.props.bodyColumns - 3)
+    if (sections.length === 0) return <Box><Text dimColor>最近一輪還沒有調用任何工具。</Text></Box>
+    const areAllOpen = sections.every(s => isOpen(open, s.key))
+    const setAll = () => update($, panelAtom, () => Object.fromEntries(sections.map(s => [s.key, !areAllOpen])))
+    return (
+      <Box flexDirection="column">
+        <Button key="all" hotkey="a" plain dimColor onPress={setAll}>{areAllOpen ? '全部收合' : '全部展開'}</Button>
+        <Box flexDirection="column" overflowY="scroll" paddingRight={3}>
+          {sections.map(s => {
+            const isShown = isOpen(open, s.key)
+            return (
+              <Box flexDirection="column">
+                <Button key={s.key} label={s.title} plain onPress={() => update($, panelAtom, o => ({ ...o, [s.key]: !isShown }))}>
+                  <Text bold color={s.isWarn ? hex(cfg.err) : hex(cfg.prefix)}>{`${isShown ? '▾' : '▸'} ${s.title} ${s.count}`}</Text>
+                </Button>
+                {isShown && s.rows.map(l => (
+                  <Text wrap="truncate-end">{fitLine([['  ', cfg.dim], ...l], cols).map(x => <Text color={hex(x[1])}>{x[0]}</Text>)}</Text>
+                ))}
+              </Box>
+            )
+          })}
+        </Box>
       </Box>
     )
   })
@@ -367,17 +484,25 @@ export const register: Register = on => {
   //   block 後到 —— 新的一輪已經開了，退回開之前的樣子
   // turn.start 一到就代表提問真的送出去了，不必再退。
   on('prompt.submit', async ($, e, next) => {
+    // 背景任務結束的通知
+    if (e.origin?.kind === 'task-notification') {
+      const ids = [...e.text.matchAll(/<task-id>([^<]+)<\/task-id>/g)].map(m => m[1])
+      await mut($, t => {
+        t.bg = t.bg.filter(b => !ids.includes(b.id))
+        for (const a of t.agents) if (ids.includes(a.id)) a.endedAt ??= Date.now()
+      }).catch(() => {})
+    }
     const r = await next(e)
     const isBlocked = r.drop !== undefined || Date.now() - blockedAt < BLOCK_WINDOW_MS
     blockedAt = 0
     if (isBlocked) return r
-    // /calls、/fold 只是翻看或切換顯示，不算新的一輪，否則累計列與紀錄會被它洗掉。
+    // 自己的指令只是翻看或切換顯示，不算新的一輪，否則累計列與紀錄會被它洗掉。
     const cmd = e.command?.name
-    if (e.turnId === undefined && e.isMeta !== true && cmd !== COMMAND && cmd !== FOLD_COMMAND) {
+    if (e.turnId === undefined && e.isMeta !== true && (cmd === undefined || ![COMMAND, FOLD_COMMAND, PANEL_COMMAND].includes(cmd))) {
       const now = Date.now()
       await update($, turnAtom, prev => {
         beforeSubmit = { turn: prev }
-        return freshTurn(now, prev)
+        return e.origin?.kind === 'task-notification' ? wake(now, prev) : freshTurn(now, prev)
       })
       startClock($)
       void publish($)
@@ -390,7 +515,7 @@ export const register: Register = on => {
       beforeSubmit = null
       const now = Date.now()
       // 沒經過 prompt.submit 就開始的一輪（例如背景任務喚醒）也要有紀錄。
-      await update($, turnAtom, t => (t === null || !t.isRunning ? freshTurn(now, t) : t))
+      await update($, turnAtom, t => (t === null || !t.isRunning ? wake(now, t) : t))
       startClock($)
       void publish($)
     }
@@ -406,7 +531,6 @@ export const register: Register = on => {
         t.isAborted = e.isAborted
         t.live = null
         t.running = []
-        t.agents = []
         t.lastEventAt = Date.now()
       })
     }
@@ -421,7 +545,14 @@ export const register: Register = on => {
 
   // ---- 串流：只旁聽，每一段原樣往上交 ----
   on('turn.step', async function* ($, e, next) {
-    if (e.agentId !== undefined) return yield* next(e)
+    if (e.agentId !== undefined) {
+      const { agentId, model } = e
+      void mut($, t => {
+        const a = t.agents.find(x => x.id === agentId)
+        if (a) { a.model = model; a.lastEventAt = Date.now() }
+      }).catch(() => {})
+      return yield* next(e)
+    }
 
     const cfg = await loadConfig($).catch(() => DEFAULTS)
     // 寫入排成一條鏈，不 await，串流不等它。
@@ -500,7 +631,12 @@ export const register: Register = on => {
       }
     }
 
-    push(t => { t.live = { phase: 'request', since: stepStart, chars: 0 }; t.lastEventAt = stepStart })
+    push(t => {
+      t.live = { phase: 'request', since: stepStart, chars: 0 }
+      t.model = e.model
+      t.effort = e.effort === undefined ? undefined : String(e.effort)
+      t.lastEventAt = stepStart
+    })
 
     // 手動迭代而非 yield*：每一段經過時看一眼，同時拿到最後的回傳值。
     const it = next(e)[Symbol.asyncIterator]()
@@ -532,62 +668,55 @@ export const register: Register = on => {
     const param = mainParam(name, args)
     const start = Date.now()
 
-    // 子代理的工具不進主線的累計與紀錄，只更新它自己那一列「正在做什麼」。
+    const str = (v: unknown) => (typeof v === 'string' ? v : '')
+    let facts: BashFacts | undefined
+    let touched: string[] = []
+    let before = new Map<string, boolean>()
+    const inspect = async () => {
+      if (name !== 'Bash') return
+      const f = parseBash(str(args.command), await $.session.cwd(), await homeDir($))
+      facts = f
+      touched = [...new Set([...f.writes, ...f.deletes])].filter(p => !isTemp(p)).slice(0, MAX_PROBE)
+      before = await probe($, touched)
+    }
+    // 執行後的檔案狀態；不是 Bash 就沒有
+    const bashAfter = async () => (facts ? { facts, before, after: touched.length > 0 ? await probe($, touched) : before } : undefined)
+
+    // 子代理的工具不進主線的累計與紀錄，記在它自己的統計裡。
     if (e.agentId !== undefined) {
       const aid = e.agentId
-      // 上網是例外：第一列沒有 Web 區塊就代表沒上網，漏算子代理會誤導
-      const webs = webTools(name, name === 'Bash' && typeof args.command === 'string' ? parseBash(args.command) : undefined)
-      await mut($, t => {
-        for (const w of webs) add(t.use.web, `${w}(代理)`)
-        const a = t.agents.find(x => x.id === aid)
-        if (a) { a.calls += 1; a.cur = { name, param, start }; a.lastEventAt = start }
-      }).catch(() => {})
+      try {
+        const cfg = await loadConfig($)
+        await inspect()
+        await mut($, t => {
+          // 上網是例外：第一列沒有 Web 區塊就代表沒上網，漏算子代理會誤導
+          for (const w of webTools(name, facts)) add(t.use.web, `${w}(代理)`)
+          const a = t.agents.find(x => x.id === aid)
+          if (a) { useStart(a.use, name, args, facts, cfg.ex); a.lastEventAt = start }
+        })
+      } catch {}
       const sr = await next(e)
-      await mut($, t => {
-        const a = t.agents.find(x => x.id === aid)
-        if (a) { a.cur = null; a.lastEventAt = Date.now() }
-      }).catch(() => {})
+      try {
+        const cfg = await loadConfig($)
+        const isError = sr.isError === true || sr.deny !== undefined
+        const bash = await bashAfter()
+        await mut($, t => {
+          const a = t.agents.find(x => x.id === aid)
+          if (a) { useEnd(a.use, name, args, sr.result, isError, cfg.ex, bash); a.lastEventAt = Date.now() }
+        })
+      } catch {}
       return sr
     }
 
     const id = e.tool_use_id
     const gen = genMs.get(id) ?? 0
     genMs.delete(id)
-    const str = (v: unknown) => (typeof v === 'string' ? v : '')
-    let facts: BashFacts | undefined
-    let touched: string[] = []
-    let before = new Map<string, boolean>()
 
     try {
       const cfg = await loadConfig($)
-      if (name === 'Bash') {
-        const f = parseBash(str(args.command), await $.session.cwd(), await homeDir($))
-        facts = f
-        touched = [...new Set([...f.writes, ...f.deletes])].filter(p => !isTemp(p)).slice(0, MAX_PROBE)
-        before = await probe($, touched)
-      }
+      await inspect()
       await mut($, t => {
-        const u = t.use
-        const webs = excluded(name, cfg.ex.tool) ? [] : webTools(name, facts)
-        for (const w of webs) add(u.web, w)
-        if (webs.length > 0 && name !== 'Bash') {
-          // 已列在上網區塊，不重複列到別處
-        } else if (name.startsWith('mcp__')) {
-          const server = toolLabel(name)
-          if (!excluded(server, cfg.ex.mcp)) add(u.mcp, server)
-        } else if (name === 'Skill') {
-          const s = str(args.skill) || '?'
-          if (!excluded(s, cfg.ex.skill)) add(u.skill, s)
-        } else if (name === 'Agent' || name === 'Task') {
-          const a = str(args.subagent_type) || 'general-purpose'
-          if (!excluded(a, cfg.ex.agent)) add(u.agent, a)
-        } else if (excluded(name, cfg.ex.tool)) {
-          // 設定排除的工具：不計入累計列
-        } else if (name === 'Bash') {
-          u.bash.calls += 1
-          for (const a of facts?.acts ?? []) add(u.bash.acts, a)
-          for (const h of facts?.hosts ?? []) add(u.bash.hosts, h)
-        } else if (!['Edit', 'Write', 'Read', 'NotebookEdit'].includes(name)) add(u.others, name)
+        useStart(t.use, name, args, facts, cfg.ex)
         t.live = null
         t.running.push({ id, name, param, attr: t.attr, start, genMs: gen, slow: slowKind(name, facts) })
         t.lastEventAt = start
@@ -602,26 +731,35 @@ export const register: Register = on => {
       const isError = r.isError === true || r.deny !== undefined
       const text = r.deny ?? (typeof r.text === 'string' ? r.text : typeof r.result === 'string' ? r.result : '')
       const diff = isError ? undefined : diffOf(name, r.result)
-      const after = touched.length > 0 ? await probe($, touched) : before
-      const rec = typeof r.result === 'object' && r.result !== null ? (r.result as { bashEditDiff?: EditDiff }) : undefined
+      const bash = await bashAfter()
+      const rec = typeof r.result === 'object' && r.result !== null ? (r.result as { backgroundTaskId?: unknown; status?: unknown }) : undefined
+      const web = webTools(name, facts)
+      const detail = detailOf(name, args)
       await mut($, t => {
         const i = t.running.findIndex(x => x.id === id)
         const run = i >= 0 ? t.running.splice(i, 1)[0] : undefined
-        t.agents = t.agents.filter(a => a.parentId !== id)
+        // 前景的子代理到這裡就結束了；丟到背景的要等它自己回報
+        if (rec?.status !== 'async_launched' && rec?.status !== 'remote_launched')
+          for (const a of t.agents) if (a.parentId === id && !a.isOpaque) a.endedAt ??= end
+        const task = str(rec?.backgroundTaskId)
+        if (task !== '') t.bg.push({ id: task, name: param, start })
+        // 手動停掉的背景任務
+        if (!isError && (name === 'TaskStop' || name === 'KillShell')) {
+          const stopped = str(args.task_id) || str(args.shell_id)
+          t.bg = t.bg.filter(b => b.id !== stopped)
+        }
+        // 被 hook 擋下：別的外掛攔的在 deny；settings 裡的 hook 由 classic 事件記錄
+        if (r.deny !== undefined && !isNotRun(r.deny)) t.blocked = { name, reason: reasonOf(r.deny).slice(0, 200) }
+        else if (!isError && t.blocked?.name === name) t.blocked = null
         t.lastEventAt = end
         const ms = end - (run?.execAt ?? start)
         const slow = slowKind(name, facts)
         const item: HistItem = { kind: 'tool', id, name, param, attr: run?.attr ?? t.attr, isError, ms, genMs: gen, at: start - gen, slow, ...diff }
+        if (detail !== '') item.detail = detail
+        if (web.length > 0) item.web = web
+        if (isError) item.why = reasonOf(text).slice(0, 200)
         t.hist.push(item)
-        if (!excluded(name, cfg.ex.tool)) {
-          const file = str(args.file_path) || str(args.notebook_path)
-          if (facts) addBash(t.use, facts, before, after, rec?.bashEditDiff, isError)
-          else if (!isError && !isTemp(file)) {
-            if (name === 'Edit' || name === 'NotebookEdit') add(t.use.edit, file)
-            else if (name === 'Write') add(t.use.write, file)
-            else if (name === 'Read') add(t.use.read, file)
-          }
-        }
+        useEnd(t.use, name, args, r.result, isError, cfg.ex, bash)
         markResult(t.fails, failKey(name, facts), isError, text)
         if (!(isError && isNotRun(text)) && slowLevel(slow, ms, cfg.slow) === 2) t.slowest = { name, param, ms }
       })
@@ -646,16 +784,57 @@ export const register: Register = on => {
   on('agent.spawn', async ($, e, next) => {
     const r = await next(e)
     try {
-      const aid = r.agentId
-      if (aid !== undefined) {
+      if (r.deny === undefined) {
         const now = Date.now()
+        // 沒有 agentId：在別處執行，內部的工具不會有事件，只能標明紀錄不完整
+        const isOpaque = r.agentId === undefined
         await mut($, t => {
-          // 只追主線直接派出的子代理（主線那次 Agent 呼叫在 running 裡）。
-          if (!t.running.some(x => x.id === e.tool_use_id)) return
-          t.agents.push({ id: aid, parentId: e.tool_use_id, type: e.subagentType, desc: e.description,
-                          calls: 0, cur: null, lastEventAt: now })
+          t.agents.push({ id: r.agentId ?? e.tool_use_id, parentId: e.tool_use_id, type: e.subagentType, desc: e.description,
+                          model: r.model, isOpaque, start: now, use: emptyUse(), lastEventAt: now })
         })
       }
+    } catch {}
+    return r
+  })
+
+  // ---- 子代理結束：背景的也會在這裡回報 ----
+  on('agent.report', async ($, e, next) => {
+    await mut($, t => {
+      const a = t.agents.find(x => x.id === e.agentId)
+      if (a) { a.endedAt = Date.now(); a.status = e.status }
+    }).catch(() => {})
+    return next(e)
+  })
+
+  // ---- settings 裡的 hook 擋下工具或不讓結束 ----
+  // 只看得到「擋下」。hook 自己執行出錯但沒擋的，引擎不會告訴 mod。
+  on('classic.PreToolUse', async ($, e, next) => {
+    const r = await next(e)
+    const reason = r.deny
+    if (reason !== undefined) await mut($, t => { t.blocked = { name: String(e.tool), reason: reasonOf(reason).slice(0, 200) } }).catch(() => {})
+    return r
+  })
+  on('classic.PostToolUse', async ($, e, next) => {
+    const r = await next(e)
+    const reason = r.block
+    if (reason !== undefined) await mut($, t => { t.blocked = { name: e.tool_name, reason: reasonOf(reason).slice(0, 200) } }).catch(() => {})
+    return r
+  })
+
+  // ---- 這一輪要結束時，引擎會列出還在跑的背景任務：以它為準，補上漏掉的、移除已經沒有的 ----
+  on('classic.Stop', async ($, e, next) => {
+    const r = await next(e)
+    try {
+      const tasks = e.background_tasks
+      await mut($, t => {
+        if (r.block !== undefined) t.blocked = { name: '結束回覆', reason: reasonOf(r.block).slice(0, 200) }
+        if (!tasks) return
+        const ids = new Set(tasks.map(x => x.id))
+        t.bg = t.bg.filter(b => ids.has(b.id))
+        for (const a of t.agents) if (!ids.has(a.id)) a.endedAt ??= Date.now()
+        for (const x of tasks)
+          if (x.type !== 'subagent' && !t.bg.some(b => b.id === x.id)) t.bg.push({ id: x.id, name: x.description, start: Date.now() })
+      })
     } catch {}
     return r
   })

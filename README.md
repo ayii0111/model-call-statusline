@@ -26,9 +26,13 @@ A Claude Code status line add-on that shows what the model is doing in the curre
 
 **第二列：當前步驟**，分成思考中、執行中、等你核准，並顯示秒數。太久時變黃、變紅，標準見 [docs/耗時標準.md](docs/耗時標準.md)。
 
-**第三列：需要注意的事**，同一工具連續失敗 2 次以上或超時才出現。
+思考中會標出模型與思考深度。
 
-秒數只在一輪進行中每秒更新，答完就停止，閒置時不更新。
+**第三列：需要注意的事**，被 hook 擋下、同一工具連續失敗 2 次以上、超時，或還有背景任務在跑時才出現。
+
+**子代理**執行中會多一列 `🤖`，它動到的檔案與主線分開計算。
+
+秒數只在一輪進行中每秒更新，答完就停止，閒置時不更新。裝有 [process-cost-trace](https://github.com/ayii0111/process-cost-trace)（macOS）時，螢幕上鎖也會暫停。
 
 ## 指令
 
@@ -36,6 +40,8 @@ A Claude Code status line add-on that shows what the model is doing in the curre
 
 | 指令 | 作用 |
 |---|---|
+| `/model-call` | 開啟面板：最近一輪動了哪些檔案、查了什麼、跑了什麼、哪裡失敗。點標題展開／收合，Esc 關閉 |
+| `/model-call on\|off\|auto` | 每秒更新：一律開啟、關閉、自動（預設，上鎖時暫停）。所有 session 共用 |
 | `/calls [輪數\|all]` | 把最近幾輪的逐筆紀錄印在對話裡，預設 1 輪 |
 | `/fold [expand\|collapse\|auto]` | 展開或收合；展開時狀態列有空位就補上最近幾筆紀錄 |
 
@@ -44,9 +50,9 @@ A Claude Code status line add-on that shows what the model is doing in the curre
 ## 已知限制
 
 - 腳本內部讀了什麼、連到哪裡看不到。沒有 `Web:` 的意思是沒偵測到上網。
-- 狀態列不接受滑鼠點擊，收合成 `+N` 的項目無法點開。展開面板尚未實作。
-- 螢幕上鎖時，若模型還在回覆，仍會每秒更新。
-- resume 或重開後，`/calls` 之前的紀錄不會保留。
+- 狀態列不接受滑鼠點擊，收合成 `+N` 的項目要開面板看。
+- 只看得到 hook「擋下」，hook 自己執行出錯但沒擋的看不到。
+- resume 或重開後，之前的紀錄不會保留。
 - 無法偵測 CLAUDE.md 的規則有沒有被遵循。
 
 設計與進度見 [docs/需求規格.md](docs/需求規格.md)。

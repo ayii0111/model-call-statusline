@@ -1,10 +1,12 @@
 // 本輪用了什麼、哪裡失敗、什麼算太久。全是純函式，方便單獨測試。
 
 import type { BashFacts } from './bash-parse'
+import { excluded } from './config'
+import type { Config } from './config'
 import type { Fails, SlowKind, Use } from '../types'
 
 export const emptyUse = (): Use => ({
-  edit: [], write: [], read: [], web: [], others: [], mcp: [], skill: [], agent: [],
+  edit: [], write: [], read: [], web: [], others: [], created: [], mcp: [], skill: [], agent: [],
   bash: { calls: 0, acts: [], searches: [], hosts: [], reads: [], news: [], mods: [], dels: [], cmds: [] },
 })
 
@@ -18,6 +20,75 @@ export function webTools(name: string, f?: BashFacts): string[] {
   if (name === 'Bash') return f?.webs ?? []
   if (name.startsWith('mcp__') && /chrome|browser/i.test(name.split('__')[1] ?? '')) return [name.split('__')[1]!]
   return []
+}
+
+// MCP 顯示 server 段，其餘就是工具名本身。
+export const toolLabel = (name: string) => (name.startsWith('mcp__') ? name.split('__')[1] ?? name : name)
+
+// MCP 的工具段；常以服務名開頭（notion-search），重複的部分去掉
+export function mcpTool(name: string): string {
+  const [, server = '', ...rest] = name.split('__')
+  const tool = rest.join('__')
+  const head = /^([a-z0-9]+)[-_]/i.exec(tool)?.[1]
+  return head && server.toLowerCase().includes(head.toLowerCase()) ? tool.slice(head.length + 1) : tool
+}
+
+const text = (v: unknown) => (typeof v === 'string' ? v : '')
+
+// ============================================================
+// 累計：主線與子代理共用，各記在自己的 Use 裡
+// ============================================================
+export function useStart(u: Use, name: string, args: Record<string, unknown>, f: BashFacts | undefined, ex: Config['ex']): void {
+  const webs = excluded(name, ex.tool) ? [] : webTools(name, f)
+  for (const w of webs) add(u.web, w)
+  if (webs.length > 0 && name !== 'Bash') return   // 已列在上網區塊，不重複列到別處
+  if (name.startsWith('mcp__')) {
+    const server = toolLabel(name)
+    if (!excluded(server, ex.mcp)) add(u.mcp, `${server} ${mcpTool(name)}`.trim())
+  } else if (name === 'Skill') {
+    const s = text(args.skill) || '?'
+    if (!excluded(s, ex.skill)) add(u.skill, s)
+  } else if (name === 'Agent' || name === 'Task') {
+    const a = text(args.subagent_type) || 'general-purpose'
+    if (!excluded(a, ex.agent)) add(u.agent, a)
+  } else if (excluded(name, ex.tool)) {
+    // 設定排除的工具：不計入累計列
+  } else if (name === 'Bash') {
+    u.bash.calls += 1
+    for (const a of f?.acts ?? []) add(u.bash.acts, a)
+    for (const h of f?.hosts ?? []) add(u.bash.hosts, h)
+  } else if (!['Edit', 'Write', 'Read', 'NotebookEdit'].includes(name)) add(u.others, name)
+}
+
+export function useEnd(u: Use, name: string, args: Record<string, unknown>, result: unknown, isError: boolean, ex: Config['ex'],
+                       bash?: { facts: BashFacts; before: Map<string, boolean>; after: Map<string, boolean> }): void {
+  if (excluded(name, ex.tool)) return
+  const rec = typeof result === 'object' && result !== null ? (result as { bashEditDiff?: EditDiff; type?: string }) : undefined
+  if (bash) { addBash(u, bash.facts, bash.before, bash.after, rec?.bashEditDiff, isError); return }
+  const file = text(args.file_path) || text(args.notebook_path)
+  if (isError || isTemp(file)) return
+  if (name === 'Edit' || name === 'NotebookEdit') add(u.edit, file)
+  else if (name === 'Read') add(u.read, file)
+  else if (name === 'Write') {
+    if (rec?.type === 'create') add(u.created, file)
+    add(u.write, file)
+  }
+}
+
+// 面板裡看的完整內容：指令、網址、MCP 的參數
+const DETAIL_MAX = 240
+export function detailOf(name: string, args: Record<string, unknown>): string {
+  let s = ''
+  if (name === 'Bash') s = text(args.command)
+  else if (name === 'WebFetch') s = text(args.url)
+  else if (name === 'WebSearch') s = text(args.query)
+  else if (name === 'Skill') s = text(args.args)
+  else if (name.startsWith('mcp__'))
+    s = Object.entries(args)
+      .filter(([k, v]) => !['tool', 'tool_use_id', 'agentId'].includes(k) && ['string', 'number', 'boolean'].includes(typeof v))
+      .map(([k, v]) => `${k}=${v}`).join(' ')
+  s = s.replace(/\s+/g, ' ').trim()
+  return s.length > DETAIL_MAX ? `${s.slice(0, DETAIL_MAX)}…` : s
 }
 
 // 暫存區的檔案不計：多半是模型自己的中間產物，混進來會蓋掉真正動到的檔案

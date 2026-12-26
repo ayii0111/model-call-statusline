@@ -6,8 +6,8 @@
 
 import type { Config } from './config'
 import { fmt, kchars, truncw } from './layout'
-import { ASKS_USER, slowLevel } from './usage'
-import type { HistItem, Line, SlowKind, Turn, View } from '../types'
+import { ASKS_USER, slowLevel, toolLabel } from './usage'
+import type { HistItem, Line, SlowKind, Turn, Use, View } from '../types'
 
 export const DIFF_TOOLS = ['Edit', 'Write']
 // 不到這麼久的步驟只計入累計列，不單獨顯示，避免一閃而過
@@ -15,8 +15,12 @@ const MIN_SHOW_MS = 1000
 // 跑完的工具至少留這麼久，才讓給下一個步驟
 const DWELL_MS = 3000
 
-// MCP 顯示 server 段，其餘就是工具名本身。
-export const toolLabel = (name: string) => (name.startsWith('mcp__') ? name.split('__')[1] ?? name : name)
+// claude-opus-5-6[1m] → opus-5-6
+export const modelName = (m: string) => m.replace(/^.*claude-/, '').replace(/\[.*$/, '').replace(/-\d{8}$/, '')
+export const clockTime = (at: number) => {
+  const d = new Date(at)
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
 
 // ============================================================
 // 累計列
@@ -45,9 +49,29 @@ export function groupActs(acts: string[], web: string[]): string[] {
 
 export function headLine(t: Turn | null, C: Config): Line {
   // 名稱固定顯示，不為了省空間拿掉：剛開始還沒有內容時，畫面才不會空空的
-  const line: Line = [['⏵⏵ model-call', C.prefix]]
-  if (t === null) return line
-  const u = t.use
+  const name: Line = [['⏵⏵ model-call', C.prefix]]
+  return t === null ? name : [...name, ...useLine(t.use, C)]
+}
+
+// 執行中的子代理：另列一列，不與主線混算。多個同時在跑時顯示最近有動作的那個
+export function agentLine(t: Turn | null, C: Config, now: number): Line | null {
+  const live = (t?.agents ?? []).filter(a => a.endedAt === undefined).sort((x, y) => y.lastEventAt - x.lastEventAt)
+  const a = live[0]
+  if (!t || !a) return null
+  const line: Line = [['🤖 ', C.dim], [a.type, C.tool]]
+  // 與主線的模型不同才標
+  if (a.model && t.model && modelName(a.model) !== modelName(t.model)) line.push([`(${modelName(a.model)})`, C.dim])
+  if (live.length > 1) line.push([` +${live.length - 1}`, C.dim])
+  // 閒置時不會每秒更新，改寫開始的時間
+  line.push([t.isRunning ? ` ${fmt(now - a.start)}` : ` ${clockTime(a.start)} 開始`, C.dim])
+  if (a.isOpaque) return [...line, ['  在別處執行，紀錄不完整', C.warn]]
+  const use = useLine(a.use, C)
+  return use.length > 0 ? [...line, ...use] : [...line, ['  ', C.dim], [a.desc, C.main, 1]]
+}
+
+// 用了什麼，分區塊
+export function useLine(u: Use, C: Config): Line {
+  const line: Line = []
   const b = u.bash
   const groups: Line[] = []
   // 區塊顏色依「實際出現的順序」由前往後取，不綁定類別，相鄰的區塊才會用到色盤裡相鄰的顏色。
@@ -82,7 +106,7 @@ export function headLine(t: Turn | null, C: Config): Line {
   const rest: [string, string[]][] = [
     ['Web: ', u.web],
     ['Run: ',few([...groupActs(b.acts, u.web),...u.others.filter(x => !FINDERS.includes(x))], 5)],
-    ['Skills: ', u.skill], ['MCPs: ', u.mcp], ['Agents: ', u.agent],
+    ['Skills: ', u.skill], ['MCPs: ', groupActs(u.mcp, [])], ['Agents: ', u.agent],
   ]
   for (const [label, items] of rest)
     if (items.length > 0) groups.push([[label, C.dim], [items.join(' '), nextColor()]])
@@ -111,13 +135,14 @@ export type Row = {
   ms: number
   doneAt: number
   size?: string
+  model?: string   // 思考用的模型與深度
   isError?: boolean
   slow?: SlowKind
   add?: number
   del?: number
 }
 
-const curTurn = (hist: HistItem[]) => {
+export const curTurn =(hist: HistItem[]) => {
   let i = hist.length - 1
   while (i >= 0 && hist[i]!.kind !== 'divider') i--
   return hist.slice(i + 1)
@@ -145,7 +170,8 @@ function candidate(t: Turn, now: number): Row | null {
     return { ...blank, key: `t:${l.id ?? l.since}`, state: 'live', kind: 'gen', name: l.name ?? '', param: l.param ?? '', attr: t.attr, ms, size }
   }
   if (l.phase === 'text') return { ...blank, key: `r:${l.since}`, state: 'live', kind: 'reply', ms, size: `${kchars(l.chars)} 字` }
-  return { ...blank, key: `k:${l.since}`, state: 'live', kind: 'think', ms, slow: 'think' }
+  return { ...blank, key: `k:${l.since}`, state: 'live', kind: 'think', ms, slow: 'think',
+    model: t.model ? [modelName(t.model), t.effort].filter(Boolean).join(' ') : undefined }
 }
 
 export function pickRow(prev: Row | null, t: Turn | null, now: number): Row | null {
@@ -180,8 +206,10 @@ export function rowLine(r: Row, C: Config, now: number): Line {
   const timeC = level === 2 ? C.err : level === 1 ? C.warn : C.dim
   const line: Line = [[mark, markC], [' ', C.dim]]
   const label = r.kind === 'think' ? (isLive ? '思考中' : '思考') : r.kind === 'reply' ? (isLive ? '回覆中' : '回覆') : ''
-  if (label) line.push([label, C.tool])
-  else {
+  if (label) {
+    line.push([label, C.tool])
+    if (r.model) line.push([`  ${r.model}`, C.dim])
+  } else {
     if (r.state === 'wait') line.push(['等你核准', C.warn], [' ▸ ', C.sep])
     else if (isLive && ASKS_USER.includes(r.name)) line.push(['等你回答', C.warn], [' ▸ ', C.sep])
     else if (r.attr) line.push([r.attr.split(':').pop() ?? r.attr, C.dim], [' ▸ ', C.sep])
@@ -199,8 +227,16 @@ export function rowLine(r: Row, C: Config, now: number): Line {
 // ============================================================
 // 需要注意的事：連續失敗優先，其次嚴重超時；留到這一輪結束後、下一輪開始前
 // ============================================================
+// 還在跑的背景任務。閒置時也會留著，所以寫開始的時間，不讀秒
+export function bgLine(t: Turn | null, C: Config): Line | null {
+  const last = t?.bg[t.bg.length - 1]
+  if (!t || !last) return null
+  return [['⧗ ', C.spin], [`背景 ${t.bg.length}`, C.tool], ['  ', C.dim], [last.name, C.main, 1], ['  ·  ', C.sep], [`${clockTime(last.start)} 開始`, C.dim]]
+}
+
 export function alertLine(t: Turn | null, C: Config): Line | null {
   if (t === null) return null
+  if (t.blocked) return [['⛔ ', C.err], [toolLabel(t.blocked.name), C.err], [' 被 hook 擋下：', C.err], [t.blocked.reason, C.main, 1]]
   const s = [...t.fails.streaks].reverse().find(x => x.count >= 2)
   if (s) {
     const line: Line = [['✘ ', C.err], [s.key, C.err], [` 連續失敗 ${s.count} 次`, C.err]]
@@ -219,7 +255,10 @@ export function buildView(t: Turn | null, row: Row | null, C: Config, isExpanded
     const { merged } = foldMerge([curTurn(t.hist)])
     past = merged.filter(h => !(h.kind === 'tool' && row?.key === `t:${h.id}`)).slice(-C.histLines).map(h => recordLine(h, C))
   }
-  return { head: headLine(t, C), past, row: row && C.showInflight ? rowLine(row, C, now) : null, alert: alertLine(t, C) }
+  // 提醒與背景任務共用最後一列；兩者都有時，背景只寫數量
+  const warn = alertLine(t, C)
+  const alert: Line | null = warn && t && t.bg.length > 0 ? [...warn, [`  ⧗ 背景 ${t.bg.length}`, C.dim]] : warn ?? bgLine(t, C)
+  return { head: headLine(t, C), past, agent: agentLine(t, C, now), row: row && C.showInflight ? rowLine(row, C, now) : null, alert }
 }
 
 // 依可用列數取捨，由上到下排好
@@ -227,8 +266,10 @@ export function stackView(v: View, room: number): Line[] {
   if (room < 1) return []
   const row = room >= 2 ? v.row : null
   const alert = room >= (row ? 3 : 2) ? v.alert : null
-  const left = room - 1 - (row ? 1 : 0) - (alert ? 1 : 0)
-  return [v.head, ...(left > 0 ? v.past.slice(-left) : []), ...(row ? [row] : []), ...(alert ? [alert] : [])]
+  let left = room - 1 - (row ? 1 : 0) - (alert ? 1 : 0)
+  const agent = left > 0 ? v.agent : null
+  if (agent) left--
+  return [v.head, ...(left > 0 ? v.past.slice(-left) : []), ...(agent ? [agent] : []), ...(row ? [row] : []), ...(alert ? [alert] : [])]
 }
 
 // ============================================================

@@ -15,6 +15,9 @@ export type HistItem =
       slow?: SlowKind // 超時門檻的類型；沒有 = 不判斷
       add?: number    // Edit / Write 新增的行數
       del?: number    // Edit / Write 刪除的行數
+      detail?: string // 展開面板用：完整指令、網址、MCP 參數；只留最近一輪
+      why?: string    // 失敗原因
+      web?: string[]  // 用什麼上網
     }
   | { kind: 'think'; ms: number; at: number }
   // 一段文字回覆；/calls 只畫接在思考後面的（帶著那段思考的秒數）。
@@ -38,16 +41,23 @@ export type Running = {
   execAt?: number         // 真正開始執行的時間（核准之後）
 }
 
-// 執行中的子代理：它自己的 tool.call 帶著 agentId，用來看它在裡面做什麼。
+// 本輪的子代理，與主線分開統計。它自己的 tool.call 帶著 agentId，用來看它在裡面做什麼。
 export type AgentLive = {
   id: string              // agentId
-  parentId: string        // 主線那次 Agent 呼叫的 tool_use_id
+  parentId: string        // 派出它的那次 Agent 呼叫的 tool_use_id
   type: string            // subagent_type
   desc: string            // Agent 呼叫的 description
-  calls: number           // 已經用了幾次工具
-  cur: { name: string; param: string; start: number } | null
+  model?: string          // 實際用的模型
+  isOpaque: boolean       // 在別處執行，看不到它內部的工具
+  start: number
+  endedAt?: number        // 有值 = 已結束
+  status?: 'completed' | 'failed' | 'stopped'
+  use: Use
   lastEventAt: number
 }
+
+// 還在跑的背景任務；跨輪保留，結束才移除。
+export type Background = { id: string; name: string; start: number }
 
 // 串流當下在生成什麼；null = 這一步沒有在串流。
 export type Live = {
@@ -67,7 +77,8 @@ export type Use = {
   read: string[]
   web: string[]      // 上網用的工具，依第一次使用的順序；子代理用的加註「(代理)」
   others: string[]   // 其餘內建工具的名稱
-  mcp: string[]      // server 名
+  created: string[]  // Write 新建的檔案（write 的子集）
+  mcp: string[]      // 「server 工具」
   skill: string[]    // 只記自動觸發的
   agent: string[]
   bash: {
@@ -101,8 +112,12 @@ export type Turn = {
   fails: Fails
   slowest: { name: string; param: string; ms: number } | null   // 最近一次嚴重超時
   live: Live | null
+  model?: string               // 主線目前的模型與思考深度
+  effort?: string
+  blocked: { name: string; reason: string } | null   // 最近一次被 hook 擋下；同一工具成功後清掉
   running: Running[]
   agents: AgentLive[]
+  bg: Background[]
   hist: HistItem[]             // 舊的在前；跨輪保留，不隨新的一輪清空
 }
 
@@ -114,12 +129,13 @@ export type Line = Seg[]
 export type View = {
   head: Line
   past: Line[]
+  agent: Line | null   // 執行中的子代理
   row: Line | null
   alert: Line | null
 }
 
 declare module 'claude-code' {
   interface PluginState {
-    'model-call': { turn: Shaped<Turn | null>; view: Shaped<View | null> }
+    'model-call': { turn: Shaped<Turn | null>; view: Shaped<View | null>; panel: Shaped<Record<string, boolean>> }
   }
 }
