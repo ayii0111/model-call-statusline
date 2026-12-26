@@ -22,8 +22,8 @@ test('累計列：檔案數而不是次數，沒用到的不顯示', () => {
   t.use.mcp = ['notion']
   t.use.bash = { calls: 9, progs: ['git', 'curl', 'docker'], hosts: [], reads: ['/c'], news: ['/d'], mods: [], dels: [] }
   expect(plainLine(headLine(t, DEFAULTS), 200)).toBe(
-    '⏵⏵ Edit×2檔 Bash約讀×1檔 Bash增×1檔 │ 上網: WebSearch curl │ 執行: git docker │ Skills: zsh-rule │ MCPs: notion')
-  expect(plainLine(headLine(turn(), DEFAULTS), 200)).toBe('⏵⏵ 上網: 無')
+    '⏵⏵ Edit×2檔 Bash約讀×1檔 Bash增×1檔 │ Web: WebSearch curl │ 執行: git docker │ Skills: zsh-rule │ MCPs: notion')
+  expect(plainLine(headLine(turn(), DEFAULTS), 200)).toBe('⏵⏵ Web: None')
 })
 
 test('什麼算上網查資料', () => {
