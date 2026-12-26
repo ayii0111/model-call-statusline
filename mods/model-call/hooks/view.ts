@@ -56,10 +56,14 @@ export function groupActs(acts: string[], web: string[]): string[] {
   return [...by].map(([prog, list]) => (list.length > 0 ? `${prog}(${few(list, 4).join(' ')})` : prog))
 }
 
-export function headLine(t: Turn | null, C: Config): Line {
-  // 名稱固定顯示，不為了省空間拿掉：剛開始還沒有內容時，畫面才不會空空的
+export function headLine(t: Turn | null, C: Config, now = 0): Line {
+  // 名稱固定顯示，不為了省空間拿掉
   const name: Line = [['⏵⏵ model-call', C.prefix]]
-  return t === null ? name : [...name, ...useLine(t.use, C)]
+  if (t === null) return name
+  const use = useLine(t.use, C)
+  // 剛送出、還沒有內容：每秒 . .. ... 循環，看得出有在跑
+  if (use.length === 0 && t.isRunning) use.push(['  ', C.dim], ['.'.repeat(Math.max(0, Math.floor((now - t.startedAt) / 1000)) % 3 + 1), C.dim])
+  return [...name, ...use]
 }
 
 // 執行中的子代理：另列一列，不與主線混算。多個同時在跑時顯示最近有動作的那個
@@ -308,7 +312,7 @@ export function buildView(t: Turn | null, { old, cur: row }: Rows, C: Config, is
   const alert: Line | null = warn && t && t.bg.length > 0 ? [...warn, [`  ⧗ 背景 ${t.bg.length}`, C.dim]] : warn ?? bgLine(t, C)
   const draw = (r: Row | null) => (r && C.showInflight ? rowLine(r, C, now) : null)
   // 展開歷史時，前一個動作已經在歷史裡
-  return { head: headLine(t, C), past, agent: agentLine(t, C, now), old: isExpanded ? null : draw(old), row: draw(row), alert }
+  return { head: headLine(t, C, now), past, agent: agentLine(t, C, now), old: isExpanded ? null : draw(old), row: draw(row), alert }
 }
 
 // 第一列放不下時折成兩列：優先在區塊之間折；第一個區塊就放不下，才在檔案的類別之間折。

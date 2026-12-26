@@ -107,7 +107,7 @@ test('這一輪被中斷時，上一次的紀錄留著', async ($, on) => {
   await end('t1', false)
   // 誤送後立刻取消：回到上一次的樣子
   await ask('t2')
-  expect(await head()).toBe('⏵⏵ model-call')
+  expect(await head()).toMatch(/^⏵⏵ model-call {2}\.{1,3}$/)
   await end('t2', true)
   expect(await head()).toBe('⏵⏵ model-call  Files: Read×1檔')
   // 動用過工具才中斷：併進上一次的累計
