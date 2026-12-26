@@ -144,7 +144,8 @@ fi
 # ---- 4. 腳本與 mod 寫的狀態檔；config.sh 是使用者自己的，保留不刪 ----
 rm -f "$TOOL_DIR/model-call-view.sh" "$TOOL_DIR/model-call-view-json.sh" "$TOOL_DIR/model-call.sh" "$TOOL_DIR/fold.sh" \
       "$TOOL_DIR/model-call-expand-hook.sh" "$TOOL_DIR/fold" "$REFRESH_MARK"
-rm -rf "$TOOL_DIR/view" "$TOOL_DIR/live" "$TOOL_DIR/marketplace" "$TOOL_DIR/bin"
+# 還開著的 session 會繼續寫 view/、live/，刪到一半又長出新檔時 rm 會失敗；留下的只是狀態檔，不中斷移除
+rm -rf "$TOOL_DIR/view" "$TOOL_DIR/live" "$TOOL_DIR/marketplace" "$TOOL_DIR/bin" 2>/dev/null || true
 if rmdir "$TOOL_DIR" 2>/dev/null; then
   echo "· 已移除 $TOOL_DIR"
 elif [ -d "$TOOL_DIR" ]; then
