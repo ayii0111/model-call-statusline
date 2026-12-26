@@ -8,7 +8,7 @@ import { keepable, restored } from './keep'
 import { panelSections } from './panel'
 import type { CmdKind, Line } from '../types'
 import { addBash, emptyUse, markResult, reasonOf, slowKind, slowLevel, useStart, webTools } from './usage'
-import { alertLine, buildView, foldMerge, headLine, pickRow, pickRows, recordTable, rowLine, stackView, useLine } from './view'
+import { alertLine, buildView, foldMerge, headLine, pickRow, pickRows, recordTable, rowLine, splitHead, stackView, useLine } from './view'
 import type { Rows } from './view'
 import type { Turn } from '../types'
 
@@ -94,7 +94,7 @@ test('檔案分四類，同類的指令收在括號裡，讀取超過 4 個才�
   expect(plainLine(useLine(u, DEFAULTS), 200)).toBe('  Files: Read×1檔[Grep ls×2處 grep×1檔2處 cat×1檔 +2] Edit×1檔[sed -i×2檔] Delete[rm×1檔]')
 })
 
-test('第一列太長時折成兩列，在區塊或類別之間折；沒有空位就維持一列', () => {
+test('第一列太長時折成兩列，填滿第一列、在項目之間折；沒有空位就維持一列', () => {
   const t = turn()
   t.use.read = ['/a']
   t.use.edit = ['/a']
@@ -105,10 +105,22 @@ test('第一列太長時折成兩列，在區塊或類別之間折；沒有空�
   const at = (cols: number, room = 4) => stackView({ head, past: [], agent: null, old: null, row: [['r', '']], alert: null }, room, cols).map(l => plainLine(l, cols))
   expect(at(200)).toEqual(['⏵⏵ model-call  Files: Read×1檔[cat×1檔 ls×1處] Edit×1檔 │ Web: WebSearch │ Skills: zsh-rule', 'r'])
   expect(at(80)).toEqual(['⏵⏵ model-call  Files: Read×1檔[cat×1檔 ls×1處] Edit×1檔 │ Web: WebSearch', '                Skills: zsh-rule'.slice(1), 'r'])
-  // 光是檔案就放不下：折在類別之間，不會折在方括號裡
   expect(at(54)[0]).toBe('⏵⏵ model-call  Files: Read×1檔[cat×1檔 ls×1處]')
   expect(at(54)[1]).toMatch(/^ {15}Edit×1檔 │ Web/)
+  // 方括號裡的指令之間也能折
+  expect(at(42)[0]).toBe('⏵⏵ model-call  Files: Read×1檔[cat×1檔')
+  expect(at(42)[1]).toMatch(/^ {15}ls×1處\] Edit×1檔/)
   expect(at(80, 2)).toHaveLength(2)
+  // 區塊中間也能折：逗號留在行尾，帶括號的整個移到下一列
+  const r = turn()
+  r.use.edit = ['/a']
+  r.use.bash.acts = ['claude', 'mrepo', 'git push', 'git commit', 'gh release-create']
+  const run = (cols: number) => splitHead(headLine(r, DEFAULTS), cols).map(l => plainLine(l, 99))
+  const first = '⏵⏵ model-call  Files: Edit×1檔 │ Run: claude, mrepo,'
+  const second = ' '.repeat(15) + 'git(push commit), gh(release-create)'
+  for (const cols of [dwidth(first), dwidth(first) + 15]) expect(run(cols)).toEqual([first, second])
+  // 逗號放不下就提早一項折
+  expect(run(dwidth(first) - 1)[0]).toBe('⏵⏵ model-call  Files: Edit×1檔 │ Run: claude,')
 })
 
 test('保存的只有最近一輪且有大小上限；還原後沒有還在跑的東西', () => {

@@ -312,23 +312,22 @@ export function buildView(t: Turn | null, { old, cur: row }: Rows, C: Config, is
   return { head: headLine(t, C, now), past, agent: agentLine(t, C, now), old: isExpanded ? null : draw(old), row: draw(row), alert }
 }
 
-// 第一列放不下時折成兩列：優先在區塊之間折；第一個區塊就放不下，才在檔案的類別之間折。
+// 第一列放不下時折成兩列：盡量填滿第一列，在最後一個放得下的項目後面折。
+// 一個項目不拆開：git(push commit) 整個留在同一列，標籤也跟著後面的項目走。
 // 第二列對齊名稱後面，還是放不下就由排版截斷。
 export function splitHead(l: Line, cols: number): Line[] {
-  let width = 0, depth = 0, atGroup = -1, atKind = -1
+  let width = 0, at = -1
   l.forEach(([text], i) => {
-    if (width <= cols && i > 1) {
-      if (text === ' │ ') atGroup = i
-      else if (text === ' ' && depth === 0) atKind = i
-    }
-    if (text === '[') depth++
-    else if (depth > 0 && text.endsWith(']')) depth--
+    // 項目之間的間隔都是獨立的一段；逗號留在第一列的行尾，要算進寬度
+    const isGap = text === ' │ ' || text === ' ' || text === ', '
+    if (i > 1 && isGap && width + (text === ', ' ? 1 : 0) <= cols) at = i
     width += dwidth(text)
   })
-  const at = atGroup > 0 ? atGroup : atKind
   if (width <= cols || at < 0) return [l]
+  const [gap, color] = l[at]!
+  const first: Line = gap === ', ' ? [...l.slice(0, at), [',', color]] : l.slice(0, at)
   const indent = dwidth(l[0]![0]) + 2
-  return [l.slice(0, at), [[' '.repeat(indent), l[at]![1]], ...l.slice(at + 1)]]
+  return [first, [[' '.repeat(indent), color], ...l.slice(at + 1)]]
 }
 
 // 依可用列數取捨，由上到下排好。
