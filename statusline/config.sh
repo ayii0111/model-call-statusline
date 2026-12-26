@@ -64,6 +64,15 @@
 # 設為 0 就不輸出歷史那幾行
 # SHOW_LAST=0
 
+# 跑太久時變色：「變黃 變紅」的秒數，依據見 docs/耗時標準.md
+# SLOW_SEARCH="5 20"      # 搜尋、讀檔
+# SLOW_RUN="45 90"        # Bash 執行程式
+# SLOW_WEB="20 30"        # 上網
+# SLOW_BROWSER="40 60"    # 瀏覽器操作
+# SLOW_EDIT="10 30"       # Edit、Write
+# SLOW_AGENT="120 300"    # 子代理
+# SLOW_THINK="30 90"      # 思考
+
 # 展開時顯示幾筆歷史（收合時固定 1 筆）
 # HISTORY_LINES=3
 

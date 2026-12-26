@@ -183,7 +183,7 @@ const KEYWORDS = words('if then else elif fi while until do done { } ! in esac t
 const WRAPPERS = words('command sudo env nohup exec builtin timeout gtimeout nice xargs caffeinate')
 // 不碰檔案內容，也不值得顯示
 const QUIET = words('cd pushd popd echo printf true false : export set shopt unset local readonly declare typeset read shift wait exit return break continue '
-  + 'sleep test [ [[ ]] trap source . which type hash date pwd whoami uname hostname id tr seq basename dirname realpath readlink stat file du df '
+  + 'test [ [[ ]] trap source . which type hash date pwd whoami uname hostname id tr seq basename dirname realpath readlink stat file du df '
   + 'ps pgrep kill pkill lsof case for function eval alias umask yes tput stty clear jobs disown ulimit let mkdir chmod chown')
 const READERS = words('cat head tail less more bat nl xxd od hexdump strings wc md5 md5sum shasum sha256sum base64 sort uniq cut paste diff cmp comm column tac rev')
 const SCRIPT_FIRST = words('sed gsed awk gawk jq yq')   // 第一個參數是程式，後面才是檔案
@@ -211,7 +211,7 @@ const ONLINE_SUB: Record<string, RegExp> = {
 }
 const ONLINE_ALWAYS = words('gh ssh scp rsync sftp npx ping dig nslookup host')
 // 行為從指令上就看得出來，不算「內部看不到」
-const TRANSPARENT = words('git gh open pbcopy pbpaste defaults launchctl brew')
+const TRANSPARENT = words('sleep git gh openpbcopy pbpaste defaults launchctl brew')
 const GIT_CHANGES = /^(checkout|restore|reset|stash|merge|rebase|pull|apply|clone|rm|mv|clean|cherry-pick|revert)$/
 const LOCAL_HOST = /^(localhost|127\.|0\.0\.0\.0|\[|host\.docker\.internal|192\.168\.|10\.|[^.]+$)/
 

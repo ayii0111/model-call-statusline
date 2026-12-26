@@ -1,24 +1,29 @@
-// model-call 的狀態契約：band 繪製時讀的值，都在這裡宣告。
+// model-call 的狀態契約：繪製時讀的值，都在這裡宣告。
 
 // 一次已完成的工具呼叫，或一段思考。
 export type HistItem =
   | {
       kind: 'tool'
+      id?: string
       name: string
       param: string
       attr: string
       isError: boolean
-      ms: number      // 執行耗時（tool.call 進出之間）
+      ms: number      // 純執行耗時（tool.run 開始到結束，不含等核准）
       genMs: number   // 參數生成耗時（串流中 tool 區塊開始到結束）
       at: number      // 開始時間，用來與思考混排
+      slow?: SlowKind // 超時門檻的類型；沒有 = 不判斷
       add?: number    // Edit / Write 新增的行數
       del?: number    // Edit / Write 刪除的行數
     }
   | { kind: 'think'; ms: number; at: number }
-  // 一段文字回覆；只有接在思考後面的才畫出來（帶著那段思考的秒數）。
+  // 一段文字回覆；/calls 只畫接在思考後面的（帶著那段思考的秒數）。
   | { kind: 'reply'; ms: number; chars: number; at: number }
   // 新的一輪從這裡開始；紀錄跨輪保留，靠它分出輪與輪。
   | { kind: 'divider'; at: number }
+
+// 超時門檻的類型，見 docs/耗時標準.md
+export type SlowKind = 'search' | 'run' | 'web' | 'browser' | 'edit' | 'agent' | 'think'
 
 // 正在執行的工具。
 export type Running = {
@@ -28,7 +33,9 @@ export type Running = {
   attr: string
   start: number
   genMs: number
+  slow?: SlowKind
   waitingSince?: number   // 權限對話框跳出的時間；有值 = 正在等使用者核准
+  execAt?: number         // 真正開始執行的時間（核准之後）
 }
 
 // 執行中的子代理：它自己的 tool.call 帶著 agentId，用來看它在裡面做什麼。
@@ -53,29 +60,62 @@ export type Live = {
   lines?: number   // Write / Edit 生成中的內容已有幾行
 }
 
+// 本輪用了什麼。檔案都存完整路徑、不重複，所以長度就是「幾個檔案」。
+export type Use = {
+  edit: string[]
+  write: string[]
+  read: string[]
+  others: string[]   // 其餘內建工具的名稱
+  mcp: string[]      // server 名
+  skill: string[]    // 只記自動觸發的
+  agent: string[]
+  bash: {
+    calls: number
+    progs: string[]
+    hosts: string[]
+    reads: string[]
+    news: string[]   // 新增
+    mods: string[]   // 修改
+    dels: string[]   // 刪除
+  }
+}
+
+// 失敗：total 是本輪次數；streaks 是各工具「連續」失敗，成功一次就移除。
+export type Fails = {
+  total: number
+  streaks: { key: string; count: number; reason: string }[]
+}
+
 export type Turn = {
   startedAt: number
   isRunning: boolean
   endedAt?: number             // 這一輪結束的時間
   isAborted?: boolean          // 這一輪是被中斷（esc）結束的
-  lastEventAt: number          // 「思考中 · 耗時」從這裡起算
+  lastEventAt: number
   attr: string                 // 本輪最近一次載入的 skill，充當工具的歸屬
-  counts: {
-    builtin: string[]
-    skill: string[]
-    mcp: string[]
-    agent: string[]
-    hook: string[]
-    think: number
-  }
+  use: Use
+  fails: Fails
+  slowest: { name: string; param: string; ms: number } | null   // 最近一次嚴重超時
   live: Live | null
   running: Running[]
   agents: AgentLive[]
   hist: HistItem[]             // 舊的在前；跨輪保留，不隨新的一輪清空
 }
 
+// 一列 = 一串 [文字, 顏色 "R;G;B"]；第三格 1 = 主參數，放不下時截斷這一段。
+export type Seg = [string, string] | [string, string, 1]
+export type Line = Seg[]
+
+// 狀態列要畫的內容，由上到下；空間不夠時先捨 past，再捨 alert、row。
+export type View = {
+  head: Line
+  past: Line[]
+  row: Line | null
+  alert: Line | null
+}
+
 declare module 'claude-code' {
   interface PluginState {
-    'model-call': { turn: Turn | null }
+    'model-call': { turn: Shaped<Turn | null>; view: Shaped<View | null> }
   }
 }

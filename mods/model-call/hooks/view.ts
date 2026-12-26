@@ -1,0 +1,286 @@
+// 組出要顯示的各列。狀態列與 /calls 共用紀錄列的排版。
+//
+//   ⏵⏵ Edit 3檔  Read 5檔  WebSearch  Bash(git docker 讀約4) │ 🎯 zsh-rule │ ✘ 2   ← 本輪累計
+//   ● Bash  啟動資料庫容器  ·  48s                                                 ← 當前步驟
+//   ✘ Bash docker 連續失敗 3 次：port already in use                               ← 需要注意的事
+
+import type { Config } from './config'
+import { fmt, kchars, truncw } from './layout'
+import { ASKS_USER, slowLevel } from './usage'
+import type { HistItem, Line, SlowKind, Turn, View } from '../types'
+
+export const DIFF_TOOLS = ['Edit', 'Write']
+// 不到這麼久的步驟只計入累計列，不單獨顯示，避免一閃而過
+const MIN_SHOW_MS = 1000
+// 跑完的工具至少留這麼久，才讓給下一個步驟
+const DWELL_MS = 3000
+
+// MCP 顯示 server 段，其餘就是工具名本身。
+export const toolLabel = (name: string) => (name.startsWith('mcp__') ? name.split('__')[1] ?? name : name)
+
+// ============================================================
+// 累計列
+// ============================================================
+function few(items: string[], max: number): string[] {
+  return items.length <= max ? items : [...items.slice(0, max), `+${items.length - max}`]
+}
+
+export function headLine(t: Turn | null, C: Config): Line {
+  const line: Line = [['⏵⏵', C.prefix], [' ', C.dim]]
+  if (t === null) return [...line, ['model-call', C.dim]]
+  const u = t.use
+  const groups: Line[] = []
+
+  const tools: Line = []
+  const color = C.palette[0] ?? C.tool
+  const tool = (name: string, detail = '') => {
+    if (tools.length > 0) tools.push(['  ', C.dim])
+    tools.push([name, color])
+    if (detail) tools.push([detail, C.main])
+  }
+  if (u.edit.length > 0) tool('Edit', ` ${u.edit.length}檔`)
+  if (u.write.length > 0) tool('Write', ` ${u.write.length}檔`)
+  if (u.read.length > 0) tool('Read', ` ${u.read.length}檔`)
+  for (const n of u.others) tool(n)
+  const b = u.bash
+  if (b.calls > 0) {
+    const parts = [...few(b.progs, 4), ...few(b.hosts, 2)]
+    // 讀檔是從指令文字推測的，腳本內部讀了什麼看不到，所以標「約」
+    if (b.reads.length > 0) parts.push(`讀約${b.reads.length}`)
+    if (b.mods.length > 0) parts.push(`改${b.mods.length}`)
+    if (b.news.length > 0) parts.push(`增${b.news.length}`)
+    if (b.dels.length > 0) parts.push(`刪${b.dels.length}`)
+    tool('Bash', parts.length > 0 ? `(${parts.join(' ')})` : '')
+  }
+  if (tools.length > 0) groups.push(tools)
+  const named: [string, string[]][] = [['🔌', u.mcp], ['🎯', u.skill], ['🤖', u.agent]]
+  named.forEach(([icon, items], i) => {
+    if (items.length > 0) groups.push([[`${icon} `, C.dim], [items.join(' '), C.palette[i + 1] ?? C.tool]])
+  })
+  if (t.fails.total > 0) groups.push([[`✘ ${t.fails.total}`, C.err]])
+
+  if (groups.length === 0) return [...line, [t.isRunning ? '…' : '沒有調用工具', C.dim]]
+  groups.forEach((g, i) => {
+    if (i > 0) line.push([' │ ', C.sep])
+    line.push(...g)
+  })
+  return line
+}
+
+// ============================================================
+// 當前步驟：決定要顯示哪一個
+//
+// 規則：不到 1 秒的不顯示；跑完的工具至少留 3 秒；等你核准的立刻顯示。
+// 狀態（Row）由呼叫的一方保存，每次更新時把上一次的傳進來。
+// ============================================================
+export type Row = {
+  key: string
+  state: 'live' | 'wait' | 'done'
+  kind: 'tool' | 'gen' | 'think' | 'reply'
+  name: string
+  param: string
+  attr: string
+  ms: number
+  doneAt: number
+  size?: string
+  isError?: boolean
+  slow?: SlowKind
+  add?: number
+  del?: number
+}
+
+const curTurn = (hist: HistItem[]) => {
+  let i = hist.length - 1
+  while (i >= 0 && hist[i]!.kind !== 'divider') i--
+  return hist.slice(i + 1)
+}
+
+function doneRow(h: Extract<HistItem, { kind: 'tool' }>, now: number): Row {
+  return { key: `t:${h.id ?? h.at}`, state: 'done', kind: 'tool', name: h.name, param: h.param, attr: h.attr, ms: h.ms, doneAt: now, isError: h.isError, slow: h.slow, add: h.add, del: h.del }
+}
+
+function candidate(t: Turn, now: number): Row | null {
+  const blank = { name: '', param: '', attr: '', doneAt: 0 }
+  // 等核准的優先：要用戶動作才會繼續
+  const r = t.running.find(x => x.waitingSince !== undefined) ?? t.running[0]
+  if (r) {
+    const isWaiting = r.waitingSince !== undefined
+    const ms = now - (r.waitingSince ?? r.execAt ?? r.start)
+    if (!isWaiting && ms < MIN_SHOW_MS) return null
+    return { key: `t:${r.id}`, state: isWaiting ? 'wait' : 'live', kind: 'tool', name: r.name, param: r.param, attr: r.attr, ms, doneAt: 0, slow: r.slow }
+  }
+  const l = t.live
+  if (!l || now - l.since < MIN_SHOW_MS) return null
+  const ms = now - l.since
+  if (l.phase === 'tool') {
+    const size = l.lines !== undefined ? `${l.lines} 行` : `${kchars(l.chars)} 字`
+    return { ...blank, key: `t:${l.id ?? l.since}`, state: 'live', kind: 'gen', name: l.name ?? '', param: l.param ?? '', attr: t.attr, ms, size }
+  }
+  if (l.phase === 'text') return { ...blank, key: `r:${l.since}`, state: 'live', kind: 'reply', ms, size: `${kchars(l.chars)} 字` }
+  return { ...blank, key: `k:${l.since}`, state: 'live', kind: 'think', ms, slow: 'think' }
+}
+
+export function pickRow(prev: Row | null, t: Turn | null, now: number): Row | null {
+  if (t === null) return null
+  const items = curTurn(t.hist)
+  if (!t.isRunning) {
+    // 收工後固定顯示最後一次工具；整輪沒有工具就不佔位置
+    const last = [...items].reverse().find(h => h.kind === 'tool')
+    return last?.kind === 'tool' ? doneRow(last, now) : null
+  }
+  const c = candidate(t, now)
+  let cur = prev
+  if (cur && cur.state !== 'done' && cur.key !== c?.key) {
+    // 顯示中的那一步結束了：工具換成結果，其餘停在最後的秒數
+    const key = cur.key
+    const h = items.find(x => x.kind === 'tool' && `t:${x.id}` === key)
+    if (h?.kind === 'tool') cur = doneRow(h, now)
+    else if (!t.running.some(x => `t:${x.id}` === key)) cur = { ...cur, state: 'done', doneAt: now }
+  }
+  if (!c) return cur
+  if (!cur || c.key === cur.key || c.state === 'wait') return c
+  const isHeld = cur.kind === 'tool' && cur.state === 'done' && now - cur.doneAt < DWELL_MS
+  return isHeld ? cur : c
+}
+
+export function rowLine(r: Row, C: Config, now: number): Line {
+  const isLive = r.state !== 'done'
+  const blink = Math.floor(now / 1000) % 2 === 0 ? '●' : ' '
+  const mark = isLive ? blink : r.isError ? '✘' : r.kind === 'tool' ? '✔' : r.kind === 'reply' ? '✎' : '✻'
+  const markC = isLive ? C.spin : r.isError ? C.err : r.kind === 'tool' ? C.ok : C.spin
+  const level = r.state === 'wait' ? 0 : slowLevel(r.slow, r.ms, C.slow)
+  const timeC = level === 2 ? C.err : level === 1 ? C.warn : C.dim
+  const line: Line = [[mark, markC], [' ', C.dim]]
+  const label = r.kind === 'think' ? (isLive ? '思考中' : '思考') : r.kind === 'reply' ? (isLive ? '回覆中' : '回覆') : ''
+  if (label) line.push([label, C.tool])
+  else {
+    if (r.state === 'wait') line.push(['等你核准', C.warn], [' ▸ ', C.sep])
+    else if (isLive && ASKS_USER.includes(r.name)) line.push(['等你回答', C.warn], [' ▸ ', C.sep])
+    else if (r.attr) line.push([r.attr.split(':').pop() ?? r.attr, C.dim], [' ▸ ', C.sep])
+    line.push([toolLabel(r.name), C.tool])
+    const param = C.maxlen > 0 ? truncw(r.param, C.maxlen) : r.param
+    if (param) line.push(['  ', C.dim], [param, C.main, 1])
+    if (r.add !== undefined || r.del !== undefined)
+      line.push(['  ', C.dim], [`+${r.add ?? 0}`, C.ok], [' ', C.dim], [`−${r.del ?? 0}`, C.err])
+  }
+  if (r.size && isLive) line.push(['  ·  ', C.sep], [r.kind === 'gen' ? `生成中 ${r.size}` : r.size, C.dim])
+  line.push(['  ·  ', C.sep], [fmt(r.ms), timeC])
+  return line
+}
+
+// ============================================================
+// 需要注意的事：連續失敗優先，其次嚴重超時；留到這一輪結束後、下一輪開始前
+// ============================================================
+export function alertLine(t: Turn | null, C: Config): Line | null {
+  if (t === null) return null
+  const s = [...t.fails.streaks].reverse().find(x => x.count >= 2)
+  if (s) {
+    const line: Line = [['✘ ', C.err], [s.key, C.err], [` 連續失敗 ${s.count} 次`, C.err]]
+    if (s.reason) line.push(['：', C.dim], [s.reason, C.main, 1])
+    return line
+  }
+  if (!t.slowest) return null
+  const line: Line = [['⚠ ', C.warn], [toolLabel(t.slowest.name), C.tool]]
+  if (t.slowest.param) line.push(['  ', C.dim], [t.slowest.param, C.main, 1])
+  return [...line, [' 耗時異常 ', C.warn], [fmt(t.slowest.ms), C.err]]
+}
+
+export function buildView(t: Turn | null, row: Row | null, C: Config, isExpanded: boolean, now: number): View {
+  let past: Line[] = []
+  if (isExpanded && t !== null) {
+    const { merged } = foldMerge([curTurn(t.hist)])
+    past = merged.filter(h => !(h.kind === 'tool' && row?.key === `t:${h.id}`)).slice(-C.histLines).map(h => recordLine(h, C))
+  }
+  return { head: headLine(t, C), past, row: row && C.showInflight ? rowLine(row, C, now) : null, alert: alertLine(t, C) }
+}
+
+// 依可用列數取捨，由上到下排好
+export function stackView(v: View, room: number): Line[] {
+  if (room < 1) return []
+  const row = room >= 2 ? v.row : null
+  const alert = room >= (row ? 3 : 2) ? v.alert : null
+  const left = room - 1 - (row ? 1 : 0) - (alert ? 1 : 0)
+  return [v.head, ...(left > 0 ? v.past.slice(-left) : []), ...(row ? [row] : []), ...(alert ? [alert] : [])]
+}
+
+// ============================================================
+// 紀錄列（/calls 與展開時）
+// ============================================================
+type Item = Exclude<HistItem, { kind: 'divider' }>
+export type Merged = Item & { count: number; think: number }
+
+// 依分隔線切成一輪一輪，舊的在前；at = 這一輪開始的時間（分隔線的時間）。
+export function splitTurns(hist: HistItem[]): { at: number; items: Item[] }[] {
+  const all = [...hist].sort((x, y) => x.at - y.at)
+  const turns: { at: number; items: Item[] }[] = [{ at: all[0]?.at ?? 0, items: [] }]
+  for (const h of all) {
+    if (h.kind === 'divider') turns.push({ at: h.at, items: [] })
+    else turns[turns.length - 1]!.items.push(h)
+  }
+  return turns
+}
+
+// 思考後面接著工具或回覆：秒數併進下一行，不另佔一列；沒接在思考後面的回覆不畫。
+// 同一輪裡對同一個檔案的 Edit / Write 合併成一行，次數、增刪行數、耗時加總。
+export function foldMerge(segs: HistItem[][]): { merged: Merged[] } {
+  const merged: Merged[] = []
+  for (const seg of segs) {
+    const byFile = new Map<string, Merged>()
+    let carry: Extract<HistItem, { kind: 'think' }> | null = null
+    for (const h of seg) {
+      if (h.kind === 'divider') continue
+      if (h.kind === 'think') {
+        if (carry) merged.push({ ...carry, count: 1, think: 0 })
+        carry = h
+        continue
+      }
+      const think: number = carry?.ms ?? 0
+      const hadThink = carry !== null
+      carry = null
+      if (h.kind === 'reply' && !hadThink) continue
+      const one: Merged = { ...h, count: 1, think }
+      if (one.kind === 'tool' && DIFF_TOOLS.includes(one.name) && one.param !== '') {
+        const key = `${one.name}\u0000${one.param}`
+        const m = byFile.get(key)
+        if (m?.kind === 'tool') {
+          m.count += 1
+          m.add = (m.add ?? 0) + (one.add ?? 0)
+          m.del = (m.del ?? 0) + (one.del ?? 0)
+          m.ms += one.ms
+          m.genMs += one.genMs
+          m.think += think
+          m.isError = m.isError || one.isError
+          m.at = one.at   // 排在最後一次修改的位置
+          continue
+        }
+        byFile.set(key, one)
+      }
+      merged.push(one)
+    }
+    if (carry) merged.push({ ...carry, count: 1, think: 0 })
+  }
+  merged.sort((x, y) => x.at - y.at)
+  return { merged }
+}
+
+// 思考 + 生成 + 執行；不到一秒的段落省略，只剩最後一段時就只寫秒數。
+function timeTail(think: number, gen: number, exec: string, label = '執行'): string {
+  const pre = [think >= 1000 ? `思考 ${fmt(think)}` : '', gen >= 1000 ? `生成 ${fmt(gen)}` : ''].filter(s => s !== '')
+  return pre.length === 0 ? exec : [...pre, `${label} ${exec}`].join(' + ')
+}
+
+export function recordLine(h: Merged, C: Config): Line {
+  if (h.kind === 'think') return [['✻', C.spin], [' ', C.dim], ['思考', C.tool], ['  ·  ', C.sep], [fmt(h.ms), C.dim]]
+  if (h.kind === 'reply')
+    return [['✎', C.tool], [' ', C.dim], ['回覆', C.tool], ['  ', C.dim], [`${kchars(h.chars)} 字`, C.main], ['  ·  ', C.sep], [timeTail(h.think, 0, fmt(h.ms), '回覆'), C.dim]]
+  const line: Line = [[h.isError ? '✘' : '✔', h.isError ? C.err : C.ok], [' ', C.dim]]
+  if (h.attr) line.push([h.attr.split(':').pop() ?? h.attr, C.dim], [' ▸ ', C.sep])
+  line.push([toolLabel(h.name), C.tool])
+  if (h.count > 1) line.push([`×${h.count}`, C.dim])
+  const param = C.maxlen > 0 ? truncw(h.param, C.maxlen) : h.param
+  if (param) line.push(['  ', C.dim], [param, C.main, 1])
+  if (h.add !== undefined || h.del !== undefined)
+    line.push(['  ', C.dim], [`+${h.add ?? 0}`, C.ok], [' ', C.dim], [`−${h.del ?? 0}`, C.err])
+  line.push(['  ·  ', C.sep], [timeTail(h.think, h.genMs, fmt(h.ms)), C.dim])
+  return line
+}
