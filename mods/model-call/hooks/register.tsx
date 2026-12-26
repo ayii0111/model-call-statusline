@@ -551,10 +551,11 @@ export const register: Register = on => {
       const prev = lastTurn
       lastTurn = null
       await mut($, t => {
+        // 先標中斷再合併：回到上一次的樣子時，標記也要是上一次的
+        t.isAborted = e.isAborted
         if (e.isAborted && prev !== null) Object.assign(t, clone(mergeAborted(prev, t)))
         t.isRunning = false
         t.endedAt = Date.now()
-        t.isAborted = e.isAborted
         t.live = null
         t.running = []
         t.lastEventAt = Date.now()

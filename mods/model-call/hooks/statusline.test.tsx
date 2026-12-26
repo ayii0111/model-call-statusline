@@ -119,7 +119,11 @@ test('這一輪被中斷時，上一次的紀錄留著', async ($, on) => {
   // 正常完成的一輪照舊重新累計
   await ask('t4')
   await end('t4', false)
-  expect(await head()).toBe('⏵⏵ model-call')
+  expect(await head()).toBe('⏵⏵ model-call  直接回覆(未額外查詢)')
+  // 上一次是直接回覆，誤送後取消也回到那個樣子
+  await ask('t5')
+  await end('t5', true)
+  expect(await head()).toBe('⏵⏵ model-call  直接回覆(未額外查詢)')
 })
 
 test('面板：畫得出來，點標題會收合', async ($, on) => {

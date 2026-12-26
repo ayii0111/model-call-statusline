@@ -60,8 +60,13 @@ export function headLine(t: Turn | null, C: Config, now = 0): Line {
   // 名稱固定顯示，不為了省空間拿掉
   const name: Line = [['⏵⏵ model-call', C.prefix]]
   // 新的 session、還沒有任何一輪：補上 -，與 Files: 標籤同色
-  if (t === null) return [...name, ['  ', C.dim], ['-', C.dim]]
+  const none: Line = [...name, ['  ', C.dim], ['-', C.dim]]
+  if (t === null) return none
   const use = useLine(t.use, C)
+  // 結束了卻沒有內容：答完的寫明這次沒有另外查；還沒答完就中斷的不算回覆。
+  // 不寫根據是什麼（訓練資料或對話內容），mod 分不出來
+  if (use.length === 0 && !t.isRunning)
+    return t.isAborted ? none : [...name, ['  ', C.dim], ['直接回覆', C.palette[0] ?? C.tool], ['(未額外查詢)', C.dim]]
   // 剛送出、還沒有內容：每秒 . .. ... 循環，看得出有在跑
   if (use.length === 0 && t.isRunning) use.push(['  ', C.dim], ['.'.repeat(Math.max(0, Math.floor((now - t.startedAt) / 1000)) % 3 + 1), C.dim])
   return [...name, ...use]

@@ -33,10 +33,12 @@ test('累計列：檔案數而不是次數，沒用到的不顯示', () => {
   const only = turn()
   only.use.edit = ['/a']
   expect(plainLine(headLine(only, DEFAULTS), 200)).toBe('⏵⏵ model-call  Files: Edit×1檔')
-  // 名稱固定顯示，用前綴的顏色；沒在跑就只有名稱
-  expect(headLine(turn({ isRunning: false }), DEFAULTS)).toEqual([['⏵⏵ model-call', DEFAULTS.prefix]])
-  // 新的 session：後面補 -，與 Files: 標籤同色
-  expect(headLine(null, DEFAULTS)).toEqual([['⏵⏵ model-call', DEFAULTS.prefix], ['  ', DEFAULTS.dim], ['-', DEFAULTS.dim]])
+  // 名稱固定顯示，用前綴的顏色；整輪沒用工具就寫明沒有另外查
+  expect(headLine(turn({ isRunning: false }), DEFAULTS)).toEqual(
+    [['⏵⏵ model-call', DEFAULTS.prefix], ['  ', DEFAULTS.dim], ['直接回覆', DEFAULTS.palette[0]!], ['(未額外查詢)', DEFAULTS.dim]])
+  // 新的 session、第一次就中斷：後面補 -，與 Files: 標籤同色
+  for (const t of [null, turn({ isRunning: false, isAborted: true })])
+    expect(headLine(t, DEFAULTS)).toEqual([['⏵⏵ model-call', DEFAULTS.prefix], ['  ', DEFAULTS.dim], ['-', DEFAULTS.dim]])
   // 剛送出、還沒有內容：每秒換一格；有內容就不顯示
   const dots = (s: number) => plainLine(headLine(turn({ startedAt: 1000 }), DEFAULTS, 1000 + s * 1000), 99).slice('⏵⏵ model-call  '.length)
   expect([0, 1, 2, 3].map(dots)).toEqual(['.', '..', '...', '.'])
