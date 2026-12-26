@@ -5,7 +5,7 @@
 //   ✘ Bash docker 連續失敗 3 次：port already in use                                           ← 需要注意的事
 
 import type { Config } from './config'
-import { dwidth, fmt, kchars, truncw } from './layout'
+import { dwidth, fmt, kchars, table, truncw } from './layout'
 import { ASKS_USER, slowLevel, toolLabel } from './usage'
 import type { CmdKind, HistItem, Line, SlowKind, Turn, Use, View } from '../types'
 
@@ -218,12 +218,8 @@ export type Rows = { old: Row | null; cur: Row | null }
 
 export function pickRows(prev: Rows, t: Turn | null, now: number): Rows {
   const cur = pickRow(prev.cur, t, now)
-  if (t === null || cur === null) return { old: null, cur }
-  if (!t.isRunning) {
-    const tools = curTurn(t.hist).filter(h => h.kind === 'tool')
-    const h = tools[tools.length - 2]
-    return { old: h ? doneRow(h, now) : null, cur }
-  }
+  // 收工後只留一列：接著要輸入下一個指令，狀態列太高會擠掉上面的回覆
+  if (t === null || cur === null || !t.isRunning) return { old: null, cur }
   let old = prev.old
   // 連續兩次思考（中間的工具太短沒顯示）時，前一次思考不往上移，留著更早的動作才有資訊
   if (prev.cur && prev.cur.key !== cur.key && !(prev.cur.kind === 'think' && cur.kind === 'think')) old = prev.cur
@@ -414,6 +410,22 @@ export function foldMerge(segs: HistItem[][]): { merged: Merged[] } {
 function timeTail(think: number, gen: number, exec: string, label = '執行'): string {
   const pre = [think >= 1000 ? `思考 ${fmt(think)}` : '', gen >= 1000 ? `生成 ${fmt(gen)}` : ''].filter(s => s !== '')
   return pre.length === 0 ? exec : [...pre, `${label} ${exec}`].join(' + ')
+}
+
+// /calls 的表格；思考與生成不到一秒的留空
+export function recordTable(items: Merged[], C: Config, cols: number): string[] {
+  const sec = (ms: number) => (ms >= 1000 ? fmt(ms) : '')
+  const rows = items.map(h => {
+    if (h.kind === 'think') return ['✻ 思考', '', '', '', '', fmt(h.ms), '', '']
+    if (h.kind === 'reply') return ['✎ 回覆', '', `${kchars(h.chars)} 字`, '', '', sec(h.think), '', fmt(h.ms)]
+    const hasDiff = h.add !== undefined || h.del !== undefined
+    return [
+      `${h.isError ? '✘' : '✔'} ${toolLabel(h.name)}${h.count > 1 ? `×${h.count}` : ''}`,
+      h.attr.split(':').pop() ?? '', C.maxlen > 0 ? truncw(h.param, C.maxlen) : h.param,
+      hasDiff ? `+${h.add ?? 0}` : '', hasDiff ? `−${h.del ?? 0}` : '', sec(h.think), sec(h.genMs), fmt(h.ms),
+    ]
+  })
+  return table([['  工具', 'Skill', '對象', '增', '刪', '思考', '生成', '執行'], ...rows], cols, { right: [3, 4, 5, 6, 7], flex: 2 })
 }
 
 export function recordLine(h: Merged, C: Config): Line {

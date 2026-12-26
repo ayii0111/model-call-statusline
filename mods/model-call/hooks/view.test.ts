@@ -2,13 +2,13 @@ import { expect, test } from 'claude-code/testing'
 
 import { parseBash } from './bash-parse'
 import { DEFAULTS, parseConfig } from './config'
-import { plainLine } from './layout'
+import { dwidth, plainLine } from './layout'
 import { SCREEN_MAX_AGE_MS, isLocked, parseMode } from './clock'
 import { keepable, restored } from './keep'
 import { panelSections } from './panel'
 import type { CmdKind, Line } from '../types'
 import { addBash, emptyUse, markResult, reasonOf, slowKind, slowLevel, useStart, webTools } from './usage'
-import { alertLine, buildView, headLine, pickRow, pickRows, rowLine, stackView, useLine } from './view'
+import { alertLine, buildView, foldMerge, headLine, pickRow, pickRows, recordTable, rowLine, stackView, useLine } from './view'
 import type { Rows } from './view'
 import type { Turn } from '../types'
 
@@ -260,10 +260,30 @@ test('兩列動作：換新的時舊的往上移，連續思考不佔兩列，�
   expect(show(r)).toEqual(['t:a done', 'k:8000 live'])
   r = pickRows(r, turn({ hist, running: [run('b', 10000)] }), 12000)
   expect(show(r)).toEqual(['k:8000 done', 't:b live'])
-  // 收工後固定顯示最後兩次工具
+  // 收工後只留最後一次工具
   r = pickRows(r, turn({ isRunning: false, hist: [...hist, done('b', 10000, 3000)] }), 13000)
-  expect(show(r)).toEqual(['t:a done', 't:b done'])
+  expect(show(r)).toEqual([null, 't:b done'])
   // 新的一輪：上一輪的動作不往上移
   r = pickRows(r, turn({ startedAt: 20000, live: think(20000) }), 22000)
   expect(show(r)).toEqual([null, 'k:20000 live'])
+})
+
+test('/calls 表格：欄位對齊，空欄省略，太窄時只縮對象', () => {
+  const { merged } = foldMerge([[
+    { kind: 'think', ms: 5000, at: 1 }, { kind: 'reply', ms: 100, chars: 60, at: 2 },
+    { ...done('找出要改的位置', 3, 100) },
+    { ...done('view.ts', 4, 100), name: 'Edit', genMs: 3000, add: 8, del: 4 },
+    { ...done('提交發布 0.7.1，移除重裝並核對', 5, 28_000), genMs: 4000 },
+  ]])
+  expect(recordTable(merged, DEFAULTS, 100)).toEqual([
+    '  工具  對象                            增  刪  思考  生成  執行',
+    '────────────────────────────────────────────────────────────────',
+    '✎ 回覆  60 字                                     5s          0s',
+    '✔ Bash  找出要改的位置                                        0s',
+    '✔ Edit  view.ts                         +8  −4          3s    0s',
+    '✔ Bash  提交發布 0.7.1，移除重裝並核對                  4s   28s',
+  ])
+  const narrow = recordTable(merged, DEFAULTS, 50)
+  expect(Math.max(...narrow.map(dwidth))).toBe(50)
+  expect(narrow[5]).toMatch(/^✔ Bash  提交發布 .*…/)
 })

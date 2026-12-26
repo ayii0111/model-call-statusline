@@ -25,7 +25,7 @@ A Claude Code status line add-on that shows what the model is doing in the curre
 | `MCPs:` | 用到的 MCP 服務（瀏覽器類歸在 `Web:`） |
 | `Agents:` | 子代理的類型 |
 
-**接著兩列：前一個動作與當前步驟**，新的在下面。分成思考中、執行中、等你核准，並顯示秒數；不到 1 秒的不顯示。太久時變黃、變紅，標準見 [docs/耗時標準.md](docs/耗時標準.md)。
+**接著兩列：前一個動作與當前步驟**，新的在下面。分成思考中、執行中、等你核准，並顯示秒數；不到 1 秒的不顯示。回覆結束後只留最後一次工具。太久時變黃、變紅，標準見 [docs/耗時標準.md](docs/耗時標準.md)。
 
 思考中會標出模型與思考深度。
 
@@ -43,7 +43,7 @@ A Claude Code status line add-on that shows what the model is doing in the curre
 |---|---|
 | `/model-call` | 開啟面板：最近一輪動了哪些檔案、查了什麼、跑了什麼、哪裡失敗。點標題展開／收合，Esc 關閉 |
 | `/model-call on\|off\|auto` | 每秒更新：一律開啟、關閉、自動（預設，上鎖時暫停）。所有 session 共用 |
-| `/calls [輪數\|all]` | 把最近幾輪的逐筆紀錄印在對話裡，預設 1 輪 |
+| `/calls [輪數\|all]` | 把最近幾輪的逐筆紀錄以表格印在對話裡，預設 1 輪 |
 | `/fold [expand\|collapse\|auto]` | 展開或收合；展開時狀態列有空位就補上最近幾筆紀錄 |
 
 `/model-call-expand` 是舊的指令，作用與 `/fold` 相同。

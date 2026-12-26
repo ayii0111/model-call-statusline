@@ -49,7 +49,7 @@ import { keepable, mergeAborted, restored } from './keep'
 import { fitLine, hex, plainLine, tsvLine } from './layout'
 import { isOpen, panelSections } from './panel'
 import { add, detailOf, emptyUse, failKey, isNotRun, isTemp, markResult, reasonOf, slowKind, slowLevel, toolLabel, useEnd, useStart, webTools } from './usage'
-import { DIFF_TOOLS, buildView, foldMerge, pickRows, recordLine, splitTurns, stackView } from './view'
+import { DIFF_TOOLS, buildView, foldMerge, pickRows, recordTable, splitTurns, stackView } from './view'
 import type { Rows } from './view'
 import type { HistItem, Turn } from '../types'
 
@@ -477,7 +477,7 @@ export const register: Register = on => {
       if (counts.size > 0) out.push(`🔧 ${[...counts].sort().map(([n, c]) => (c > 1 ? `${n}×${c}` : n)).join(' ')}`)
       const { merged } = foldMerge([turn.items])
       if (merged.length === 0) out.push('（沒有工具調用）')
-      for (const h of merged) out.push(plainLine(recordLine(h, cfg), cols))
+      else out.push('', ...recordTable(merged, cfg, cols))
     })
     return { text: out.join('\n') }
   })

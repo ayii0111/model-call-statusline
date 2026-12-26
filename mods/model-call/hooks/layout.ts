@@ -23,7 +23,25 @@ export function truncw(s: string, w: number): string {
   return out + '…'
 }
 
-export const oneLine = (s: string) => s.replace(/[\t\r\n\u001f]+/g, ' ')
+// 對齊的表格：第一列是標題。整欄都空的省略；放不下時只縮 flex 那一欄。
+export function table(rows: string[][], cols: number, opts: { right: number[]; flex: number }): string[] {
+  const [head = [], ...body] = rows
+  const used = head.map((_, i) => i).filter(i => body.some(r => (r[i] ?? '') !== ''))
+  const width = new Map(used.map(i => [i, Math.max(...rows.map(r => dwidth(r[i] ?? '')))]))
+  const gap = 2
+  const total = () => [...width.values()].reduce((a, b) => a + b, 0) + gap * (used.length - 1)
+  const flex = width.get(opts.flex)
+  if (flex !== undefined && total() > cols) width.set(opts.flex, Math.max(8, flex - (total() - cols)))
+  const cell = (s: string, i: number) => {
+    const w = width.get(i) ?? 0
+    const text = truncw(s, w), space = ' '.repeat(Math.max(0, w - dwidth(text)))
+    return opts.right.includes(i) ? space + text : text + space
+  }
+  const draw = (r: string[]) => used.map(i => cell(oneLine(r[i] ?? ''), i)).join(' '.repeat(gap)).trimEnd()
+  return [draw(head), '─'.repeat(total()), ...body.map(draw)]
+}
+
+export const oneLine =(s: string) => s.replace(/[\t\r\n\u001f]+/g, ' ')
 
 export const fmt = (ms: number) => {
   const s = Math.max(0, Math.floor(ms / 1000))
