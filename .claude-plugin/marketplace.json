@@ -1,0 +1,24 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "model-call",
+  "description": "model-call：看見 Claude Code 這一輪做了什麼。請用 repo 的 install.sh／uninstall.sh 安裝與移除，不要只用 claude plugin 指令。",
+  "owner": {
+    "name": "ayii"
+  },
+  "plugins": [
+    {
+      "name": "model-call",
+      "description": "⚠ 用 model-call-statusline 的 uninstall.sh 移除｜狀態列即時顯示 agent 在做什麼，/calls 事後看它參考了什麼、上了哪些網站、哪裡出錯",
+      "author": { "name": "ayii" },
+      "category": "productivity",
+      "source": "./mods/model-call"
+    },
+    {
+      "name": "stream-tap",
+      "description": "⚠ 用 model-call-statusline 的 uninstall.sh 移除｜旁聽模型串流，把即時狀態寫給 model-call 讀",
+      "author": { "name": "ayii" },
+      "category": "productivity",
+      "source": "./mods/stream-tap"
+    }
+  ]
+}

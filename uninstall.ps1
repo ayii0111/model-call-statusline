@@ -37,11 +37,11 @@
     if ($PSScriptRoot -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot $Script))) {
       $root = $PSScriptRoot
     } else {
-      # irm | iex 時本機沒有原始碼：先 clone（私人 repo，git 經 gh 認證）
+      # irm | iex 時本機沒有原始碼：先 clone
       if (-not (Get-Command git -ErrorAction SilentlyContinue)) { throw '✗ 需要 git。' }
       $tmp = Join-Path ([IO.Path]::GetTempPath()) ("$Name-" + [guid]::NewGuid().ToString('N'))
       Invoke-Native git @('clone', '-q', '--depth', '1', "https://github.com/ayii0111/$Name.git", $tmp) `
-        'git clone 失敗。這是私人 repo，請先執行 gh auth login 與 gh auth setup-git。'
+        'git clone 失敗，請確認網路可以連到 github.com。'
       $root = $tmp
     }
     # 腳本輸出 UTF-8，主控台預設是系統字碼頁

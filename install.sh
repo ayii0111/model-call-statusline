@@ -4,7 +4,7 @@
 #
 # 由兩部分組成，缺一不可：
 #   1. mod（model-call、stream-tap）：在 CC 程序內聽事件，把狀態列內容寫成 view 檔。
-#      走 CC 正規的 plugin 途徑 —— 從 plugins-hybrid 市場安裝兩個 plugin。
+#      走 CC 正規的 plugin 途徑 —— 從本 repo 自帶的市場安裝兩個 plugin。
 #      不用 CLAUDE_CODE_PLUGIN_DIRS：它會讓專案內 session 的 auto-mode 擋下 Edit。
 #   2. statusLine 腳本（model-call-view.sh）：讀 view 檔印出來。
 #      statusLine 屬於 settings.json 層級，plugin 管不到，所以照舊由本腳本接上：
@@ -18,9 +18,10 @@
 set -e
 
 NAME="statusline-model-call"
-MARKETPLACE="plugins-hybrid"
+MARKETPLACE="model-call"                   # 本 repo 自帶的市場；第 1 段可能改用 plugins-hybrid
 OLD_MARKETPLACES="model-call-statusline"   # 舊版自帶的市場，遷移時清掉
 GITHUB_REPO="ayii0111/model-call-statusline"
+MARKET_SOURCE="${MODEL_CALL_MARKET_SOURCE:-https://github.com/$GITHUB_REPO.git}"   # 開發時可指到本機目錄
 PLUGINS="model-call stream-tap"
 
 case "${OSTYPE:-}" in
@@ -62,7 +63,7 @@ fi
 # 把字串包成單引號 shell literal（內部單引號轉義為 '\''）
 squote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 
-# curl | bash 時本機沒有原始碼：先 clone（私人 repo，git 經 gh 認證），再執行 clone 下來的 install.sh
+# curl | bash 時本機沒有原始碼：先 clone，再執行 clone 下來的 install.sh
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)"
 SRC_DIR="$REPO_DIR/statusline"
 if [ ! -f "$SRC_DIR/model-call-view.sh" ]; then
@@ -110,15 +111,20 @@ has_plugin() { claude plugin list --json 2>/dev/null | grep -F "\"$1\"" >/dev/nu
 # fetch <檔名> <目的地>：從本機 statusline/ 複製
 fetch() { cp "$SRC_DIR/$1" "$2"; }
 
-# ---- 1. mod：從 plugins-hybrid 市場安裝兩個 plugin ----
+# ---- 1. mod：從市場安裝兩個 plugin ----
 # plugin 由市場從 GitHub 取得並複製到 ~/.claude/plugins/cache，不依賴本機 repo 路徑。
-# 由 plugins-hybrid 的 install-all.sh 呼叫時，市場已註冊好，略過
+# 預設用本 repo 自帶的公開市場（model-call）。作者自己的裝置已註冊 plugins-hybrid 時沿用它，
+# 由它的 install-all.sh 呼叫時市場已更新好，略過更新。
+if [ -n "${PLUGINS_HYBRID_MARKET_READY:-}" ] || has_market plugins-hybrid; then
+  MARKETPLACE="plugins-hybrid"
+  OLD_MARKETPLACES="$OLD_MARKETPLACES model-call"   # 兩個市場都裝會重複載入，只留一個
+fi
 if [ -z "${PLUGINS_HYBRID_MARKET_READY:-}" ]; then
   if has_market "$MARKETPLACE"; then
     claude plugin marketplace update "$MARKETPLACE" >/dev/null
     echo "· 已更新 marketplace：$MARKETPLACE"
   else
-    claude plugin marketplace add "ayii0111/$MARKETPLACE" >/dev/null
+    claude plugin marketplace add "$MARKET_SOURCE" >/dev/null
     echo "· 已註冊 marketplace：$MARKETPLACE"
   fi
 fi

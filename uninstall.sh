@@ -2,7 +2,7 @@
 # statusline-model-call 移除腳本，macOS 與 Windows（Git Bash）共用；Windows 由 uninstall.ps1 呼叫
 #
 # 對應安裝時的兩部分：
-#   1. mod：解除安裝兩個 plugin（plugins-hybrid 市場本身保留，由市場的 uninstall-all.sh 移除）
+#   1. mod：解除安裝兩個 plugin，並移除本 repo 自帶的市場（plugins-hybrid 市場保留，由它的 uninstall-all.sh 移除）
 #   2. statusLine：
 #      A. command 直接指向本工具 → 移除 statusLine 欄位
 #      B. command 指向統一入口   → 只從入口檔裡刪掉本工具的 marker 區塊，
@@ -13,7 +13,7 @@ set -e
 
 NAME="statusline-model-call"
 MARKETPLACE="plugins-hybrid"
-OLD_MARKETPLACES="model-call-statusline"   # 舊版自帶的市場
+OWN_MARKETPLACES="model-call model-call-statusline"   # 本 repo 自帶的市場與它的舊名，只有本工具在用
 PLUGINS="model-call stream-tap"
 
 case "${OSTYPE:-}" in
@@ -55,7 +55,7 @@ has_plugin() { claude plugin list --json 2>/dev/null | grep -F "\"$1\"" >/dev/nu
 
 # ---- 1. mod ----
 if command -v claude >/dev/null 2>&1; then
-  for m in $MARKETPLACE $OLD_MARKETPLACES; do
+  for m in $MARKETPLACE $OWN_MARKETPLACES; do
     for p in $PLUGINS; do
       id="$p@$m"
       if has_plugin "$id"; then
@@ -64,10 +64,10 @@ if command -v claude >/dev/null 2>&1; then
       fi
     done
   done
-  for m in $OLD_MARKETPLACES; do
+  for m in $OWN_MARKETPLACES; do
     if has_market "$m"; then
       claude plugin marketplace remove "$m" >/dev/null
-      echo "· 已移除舊 marketplace：$m"
+      echo "· 已移除 marketplace：$m"
     fi
   done
 fi
