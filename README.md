@@ -1,90 +1,71 @@
-# statusline-model-call
+# model-call
 
-A Claude Code status line add-on that shows what the model is doing in the current turn.
+**看見 Claude Code 這一輪到底做了什麼：走偏時馬上中斷，做完後知道它憑什麼這樣回答。**
 
-```
-⏵⏵ model-call  Files: Read×5檔[cat×4檔 grep×2處] Write×1檔 Edit×3檔[sed -i×1檔] Delete[rm×1檔] │ Web: WebSearch, curl │ Run: make, git(commit push), docker(up) │ Skills: zsh-rule │ MCPs: notion
-✻ 思考  opus-5-6 high  ·  6s
-● Bash  啟動資料庫容器  ·  48s
-✘ Bash docker 連續失敗 3 次：port already in use
-```
+繁體中文 | [English](README.en.md)
 
-用途：進行中判斷要不要中斷，答完後知道這次回覆的根據。只負責顯示，不攔截任何工具。
-你原本的狀態列不受影響，本工具接在它下面。
+Claude Code 說「我查過了」。它是真的上網查證，還是憑記憶回答？
+它改了三個檔案，有沒有跑過測試？已經等了一分鐘，它是在做事，還是卡住了？
 
-## 顯示內容
+model-call 在輸入框下方用兩三列告訴你答案，不必去翻一長串的工具輸出。
 
-**第一列：本輪累計**，沒用到的區塊不顯示；太長時折成兩列。新的 session 顯示 `-`；剛送出、還沒有內容時，以每秒變化的 `...` 表示有在跑；整輪沒用工具時，結束後顯示 `直接回覆(未額外查詢)`。
+## 執行中：發現不對，馬上中斷
 
-| 區塊 | 內容 |
-|---|---|
-| `Files:` | 依固定次序分讀取（Read）、新增（Write）、修改（Edit）、刪除（Delete）。括號外是內建工具動到幾個檔案，方括號內是同類的 Bash 指令，同一檔只算一次；`echo>` 是導向寫檔，「處」是搜尋或列出的目錄數。路徑展不開時只列指令名 |
-| `Web:` | 上網查資料用的工具，依第一次使用的順序。子代理用的加註「(代理)」 |
-| `Run:` | Bash 執行的程式，會更動東西的動作收在括號裡；純查看的動作只留程式名。只跑了腳本時寫 `script` |
-| `Skills:` | 自動觸發的 skill，自己輸入的 `/skill` 不列 |
-| `MCPs:` | 用到的 MCP 服務（瀏覽器類歸在 `Web:`） |
-| `Agents:` | 子代理的類型 |
+![執行中看到 agent 上網，按 Esc 中斷並改下指示](docs/images/interrupt.gif)
 
-**接著兩列：前一個動作與當前步驟**，新的在下面。分成思考中、執行中、等你核准，並顯示秒數；不到 1 秒的不顯示。回覆結束後只留最後一次工具。太久時變黃、變紅，標準見 [docs/耗時標準.md](docs/耗時標準.md)。
+> 專案裡就有規範，agent 卻跑去上網查。狀態列一出現 `Web:` 就看得到，按 Esc 補一句「照文件回答」，不必等它繞完一圈。
 
-思考中會標出模型與思考深度。
+## 做完後：`/calls` 看它憑什麼這樣回答
 
-**最後一列：需要注意的事**，被 hook 擋下、同一工具連續失敗 2 次以上、超時，或還有背景任務在跑時才出現。
+![用 /calls 查看這一輪的摘要](docs/images/calls.gif)
 
-**子代理**執行中會多一列 `🤖`，它動到的檔案與主線分開計算。
+> 摘要不照時間排，而是直接回答：根據什麼、改了什麼、哪裡不順。
 
-秒數只在一輪進行中每秒更新，答完就停止，閒置時不更新。裝有 [process-cost-trace](https://github.com/ayii0111/process-cost-trace)（macOS）時，螢幕上鎖也會暫停。
+## 你可能遇過這些情況
 
-## 指令
+| 你心裡的疑問 | 在哪裡看 | 然後你可以 |
+|---|---|---|
+| 它有上網查證嗎？用什麼方式？ | `Web:` 區塊；`/calls` 列出搜尋的關鍵字與打開的網址 | 只看了搜尋結果沒打開網頁時會提醒，請它讀原始文件再答 |
+| 我不要它上網，它是不是又去查了？ | 執行中出現 `Web:` | 按 Esc，補一句「只看本地檔案」 |
+| 它偷偷參考了哪些檔案？ | `/calls` 的「讀取」「專案外」「自動載入的規則檔」 | 發現參考了過時的文件，指明該看哪一份 |
+| 那個檔案它真的讀完了嗎？ | 只讀一部分時標出比例，例如 `view.ts(30%)` | 請它讀完整份再下結論 |
+| 它卡住了嗎？ | 當前步驟的秒數，比平常久時變黃、變紅 | 中斷，換個做法 |
+| 它是不是一直在試同一件事？ | `✘ Bash docker 連續失敗 3 次：port already in use` | 直接告訴它原因，或自己排除 |
+| 改完有沒有驗證？ | `/calls` 的行為鏈：`查本地 → 修改 → 驗證✔`；沒驗證會提醒 | 請它補跑測試 |
+| 我裝的 skill、MCP 有自動用上嗎？ | `Skills:`、`MCPs:`；沒用到時 `/calls` 會明講 | 調整 skill 的描述，或直接指名使用 |
 
-都不會呼叫模型。
-
-| 指令 | 作用 |
-|---|---|
-| `/model-call` | 開啟面板：最近一輪動了哪些檔案、查了什麼、跑了什麼、哪裡失敗。點標題展開／收合，Esc 關閉 |
-| `/model-call on\|off\|auto` | 每秒更新：一律開啟、關閉、自動（預設，上鎖時暫停）。所有 session 共用 |
-| `/calls [輪數\|all]` | 把最近幾輪的逐筆紀錄以表格印在對話裡，預設 1 輪 |
-| `/fold [expand\|collapse\|auto]` | 展開或收合；展開時狀態列有空位就補上最近幾筆紀錄 |
-
-`/model-call-expand` 是舊的指令，作用與 `/fold` 相同。
-
-## 已知限制
-
-- 腳本內部讀了什麼、連到哪裡看不到。沒有 `Web:` 的意思是沒偵測到上網。
-- 狀態列不接受滑鼠點擊，收合成 `+N` 的項目要開面板看。
-- 只看得到 hook「擋下」，hook 自己執行出錯但沒擋的看不到。
-- 重開後 resume 或 `/rewind`，會還原當時最後一次的回覆。中途按 Esc 中斷時，上一次的紀錄也會留著：還沒動用工具就回到上一次的樣子，動用過則併在一起。回覆到一半就被關掉的那一輪、以及更早的 `/calls` 紀錄不會保留。
-- 無法偵測 CLAUDE.md 的規則有沒有被遵循。
-
-設計與進度見 [docs/需求規格.md](docs/需求規格.md)。
+它只讓你看見，不攔截任何工具，也不改變 agent 的行為。不呼叫模型、不花 token，紀錄都留在你的電腦裡。
 
 ## 安裝
 
-混合型，收錄於 [plugins-hybrid](https://github.com/ayii0111/plugins-hybrid) 市場。**請一律用 install.sh／uninstall.sh**，只用 `claude plugin install/uninstall` 會安裝或移除不完全（statusLine、hook、指令檔都在 plugin 之外）。
+需要：Claude Code（以 2.1.358 測試）、`git`、`jq`。支援 macOS 與 Windows 10 x64，Linux 沒有測試過。
 
-私人 repo：以下方式都需本機已登入有權限的 GitHub 帳號（`gh auth status` 確認）。
-
-支援 macOS 與 Windows 10 x64，共用同一份程式。Windows 需要 Git for Windows（Claude Code 本來就需要），並先執行過 `gh auth setup-git`。
-
-### 方式一：一鍵安裝
-
-macOS（curl）：
+**macOS**
 
 ```bash
-curl -fsSL -H "Authorization: token $(gh auth token)" https://raw.githubusercontent.com/ayii0111/model-call-statusline/main/install.sh | bash
-# 移除
-curl -fsSL -H "Authorization: token $(gh auth token)" https://raw.githubusercontent.com/ayii0111/model-call-statusline/main/uninstall.sh | bash
+curl -fsSL https://raw.githubusercontent.com/ayii0111/model-call-statusline/main/install.sh | bash
 ```
 
-Windows（PowerShell irm）：
+**Windows**（PowerShell；需要 Git for Windows，沒有 `jq` 時會自動下載）
 
 ```powershell
-(irm -Headers @{Authorization="token $(gh auth token)"} https://raw.githubusercontent.com/ayii0111/model-call-statusline/main/install.ps1).TrimStart([char]0xFEFF) | iex
-# 移除
-(irm -Headers @{Authorization="token $(gh auth token)"} https://raw.githubusercontent.com/ayii0111/model-call-statusline/main/uninstall.ps1).TrimStart([char]0xFEFF) | iex
+(irm https://raw.githubusercontent.com/ayii0111/model-call-statusline/main/install.ps1).TrimStart([char]0xFEFF) | iex
 ```
 
-### 方式二：clone 後本地執行
+重啟 Claude Code 後生效，重跑同一行就是更新。你原本的狀態列會保留，model-call 接在它下面。
+
+<details>
+<summary>移除，或 clone 後安裝</summary>
+
+```bash
+# macOS 移除
+curl -fsSL https://raw.githubusercontent.com/ayii0111/model-call-statusline/main/uninstall.sh | bash
+```
+
+```powershell
+# Windows 移除
+(irm https://raw.githubusercontent.com/ayii0111/model-call-statusline/main/uninstall.ps1).TrimStart([char]0xFEFF) | iex
+```
 
 ```bash
 git clone https://github.com/ayii0111/model-call-statusline.git
@@ -93,79 +74,73 @@ cd model-call-statusline
 .\install.ps1         # Windows；移除：.\uninstall.ps1
 ```
 
-Windows 若因執行原則擋下本地 `.ps1`，改用 `powershell -ExecutionPolicy Bypass -File .\install.ps1`（移除同理）。
+Windows 若因執行原則擋下本地 `.ps1`，改用 `powershell -ExecutionPolicy Bypass -File .\install.ps1`。
 
-需要 `claude` CLI 與 `jq`（Windows 沒有 `jq` 時會自動下載並驗證 SHA256）。安裝後重啟 CC 套用。重跑 install.sh 即為更新。
+請一律用這些腳本。只用 `claude plugin install/uninstall` 會不完全，因為狀態列設定在 plugin 之外。腳本動了哪些檔案、怎麼與其他狀態列工具共存，見[安裝細節](docs/安裝細節.md)。
 
-舊的 Windows 版（`model-call-statusline-win`）還在時，安裝會回報已安裝並停下，不做任何更動。請先執行它的移除指令，再重新安裝：
+</details>
 
-```powershell
-irm https://raw.githubusercontent.com/ayii0111/model-call-statusline-win/main/uninstall.ps1 | iex
+## 看懂狀態列
+
+```
+⏵⏵ model-call  Files: Read×5檔[cat×4檔 grep×2處] Edit×3檔 │ Web: WebSearch │ Run: git(commit push) │ Skills: zsh-rule │ MCPs: notion(search)
+✻ 思考  opus-5-6 high  ·  6s
+● Bash  啟動資料庫容器  ·  48s
+✘ Bash docker 連續失敗 3 次：port already in use
 ```
 
-### 安裝了什麼
+1. **本輪累計**：沒用到的區塊不顯示。
+   - `Files:` 括號外是內建工具動到幾個檔案，方括號內是同類的 Bash 指令，同一檔只算一次。「處」是搜尋或列出的目錄數。
+   - `Web:` 上網查資料用的工具，子代理用的加註「(代理)」。
+   - `Run:` 執行的程式，會更動東西的動作收在括號裡。
+   - `Skills:` 只列自動觸發的，你自己輸入的 `/skill` 不列。
+   - 整輪沒用工具時顯示 `直接回覆(未額外查詢)`。
+2. **前一個動作與當前步驟**：思考中、執行中或等你核准，附秒數。[多久算太久](docs/耗時標準.md)依工具類型而定。
+3. **需要注意的事**：被 hook 擋下、連續失敗、超時、背景任務，有才出現。
 
-1. **mod**（`mods/model-call`、`mods/stream-tap`）：在 CC 程序內聽事件，直接畫在狀態列。由市場從 GitHub 取得，裝好後與 repo 目錄無關。
-2. **statusLine 腳本**：放在 `~/.claude/statusline-model-call/`。CC 不支援直接畫狀態列時的退路，由它印出 mod 寫的 `view/<session_id>.tsv`；能直接畫時不印東西。
-3. **`/model-call-expand`**：指令檔與 `settings.json` 的一筆 hook。
+子代理執行時另有一列 `🤖`，與主線分開計算。秒數只在執行中更新，閒置時完全不動。
 
-> mod 取自 GitHub，改了 `mods/` 的程式碼後要先推送並升版，再重跑 install.sh 並重啟 CC 才會生效。
-> 也可用 plugins-hybrid 市場的 `install-all.sh` 連同其他混合型專案一起安裝。
+## 指令
 
-statusLine 依 `settings.json` 的現況接管，兩種都會先備份為 `settings.json.bak-statusline-model-call`：
+都不會呼叫模型。
 
-- **A. 原本沒有 statusLine**：`command` 直接指向本工具。
-- **B. 已有其他工具**：建立統一入口 `~/.claude/statusline-wrapper.sh`，各佔一列，對方的功能不受影響。
+| 指令 | 作用 |
+|---|---|
+| `/calls` | 最近一輪的逐筆紀錄與摘要 |
+| `/calls sum`、`/calls log` | 只看摘要、只看逐筆紀錄 |
+| `/calls 3`、`/calls all` | 最近 3 輪、全部；可與上面併用：`/calls 3 sum` |
+| `/model-call` | 開啟面板，點標題展開各類明細，Esc 關閉 |
+| `/model-call on\|off\|auto` | 每秒更新：一律開啟、關閉、自動（預設） |
+| `/fold` | 展開或收合狀態列的歷史紀錄 |
 
-### 與 buty-statusline 一起用
+## 看不到的事
 
-兩者可同時安裝，順序不限，buty 在第一列。`refreshInterval` 歸 buty 管，它在時設為 0；本工具的秒數由 mod 自己更新，不受影響。
-沒有 buty 時設為 1，`refresh-interval-set` 檔是「這個 1 由本工具設定」的標記，移除時據此還原。
+這個工具的價值在於可信，所以限制也寫清楚：
 
-### 平台差異
+- **腳本內部**讀了什麼、連到哪裡看不到，因此「沒偵測到上網」不等於一定沒上網。腳本改了哪些檔案，則從修改時間推斷。
+- **Bash 讀了哪些檔**是從指令文字推測的，路徑含變數或萬用字元時只列指令名。
+- **驗證**從指令名稱判斷（test、lint、tsc、build 等），自訂名稱的檢查腳本認不出來。
+- 規則檔有沒有被**遵守**無法判斷，只能告訴你它有沒有被載入。
+- 重開後 resume 只保留最後一輪；`/calls` 的摘要保留最近 10 輪。
 
-| 項目 | macOS | Windows |
-|---|---|---|
-| 安裝入口 | `install.sh` | `install.ps1` 找到 Git Bash 後執行同一支 `install.sh` |
-| `jq` | 自行安裝 | 沒有時下載到 `~/.claude/statusline-model-call/bin/`，只在安裝／移除時用 |
-| 寫入 `settings.json` 的路徑 | `/Users/...` | `C:/Users/...`，hook 以 `bash "..."` 呼叫 |
-| mod 的家目錄 | `HOME` | 沒有 `HOME` 時用 `USERPROFILE` |
-| `refreshInterval` | 一律寫入 | 使用者自己設成大於 0 的值會保留 |
+## 設定
 
-## 移除
+`~/.claude/statusline-model-call/config.sh`，更新與移除都不會動到它。可以排除不想看的工具、調整變黃變紅的秒數與配色：
 
 ```bash
-./uninstall.sh        # macOS
-.\uninstall.ps1       # Windows
+EXCLUDE_TOOL=( "TodoWrite" )      # 不想看的工具；另有 EXCLUDE_SKILL、EXCLUDE_MCP、EXCLUDE_AGENT
+SLOW_RUN="45 90"                  # 變黃、變紅的秒數
+HISTORY_LINES=3                   # 展開時顯示幾筆紀錄
+C_PREFIX="204;113;120"            # 配色
 ```
 
-先解除安裝兩個 mod（市場本身保留），再還原 statusLine：形態 A 移除欄位；形態 B 只刪掉入口檔裡本工具的區塊，其他工具不動。
-`config.sh` 是你自己的設定，一律保留。
+全部項目見 [statusline/config.sh](statusline/config.sh)。
 
-## 設定檔
+## 回饋
 
-`~/.claude/statusline-model-call/config.sh`，所有項目預設都是註解，拿掉 `#` 才生效。更新與移除都不會動到它，新增的項目請對照 repo 的 [statusline/config.sh](statusline/config.sh)。
-
-```bash
-# 不想看的項目：純關鍵字，名稱含有任一個就略過
-EXCLUDE_TOOL=( "TodoWrite" )
-EXCLUDE_SKILL=( "artifact-design" )
-EXCLUDE_MCP=( "claude_ai_Notion" )
-EXCLUDE_AGENT=( "general-purpose" )
-
-# 變黃、變紅的秒數
-SLOW_RUN="45 90"
-
-# 展開時顯示幾筆紀錄
-HISTORY_LINES=3
-
-# 配色。色盤依區塊實際出現的順序由前往後取用，不綁定類別
-C_PREFIX="204;113;120"
-PALETTE=( "237;194;196" "164;190;243" "199;217;183" "155;194;200" "190;183;164" )
-```
-
-舊版的 `EXCLUDE_HOOK`、`SPINNER_FRAMES`、`FAKE_DEMO` 已不使用，留著不影響。
+遇到顯示不對，或有「我想知道 agent 有沒有……」卻看不到的，歡迎[開 issue](https://github.com/ayii0111/model-call-statusline/issues)。
+設計與取捨見[需求規格](docs/需求規格.md)。
 
 ## License
 
-MIT
+[MIT](LICENSE)
