@@ -126,6 +126,58 @@ test('這一輪被中斷時，上一次的紀錄留著', async ($, on) => {
   expect(await head()).toBe('⏵⏵ model-call  直接回覆(未額外查詢)')
 })
 
+test('/calls：紀錄在上、摘要在下，往回翻也對得到各自的摘要', async ($, on) => {
+  on('prompt.submit', (_: unknown, e: any) => ({ text: e.text }))
+  on('classic.InstructionsLoaded', () => ({}))
+  on('prompt.context', (_: unknown, e: any) => ({ blocks: e.blocks }))
+  const s = await setup($, on, e => (e.command === 'npm test' ? { result: undefined, isError: true, text: 'Exit code 1\nError: 1 failed' } : { result: {}, text: '' }))
+  await $.prompt.context({ blocks: [], instructionFiles: [{ path: '/w/CLAUDE.md', kind: 'project', content: 'x' }] })
+  await $.classic.InstructionsLoaded({ file_path: '/w/sub/CLAUDE.md', memory_type: 'Project', load_reason: 'nested_traversal' } as any)
+  const ask = async (id: string, work: () => Promise<unknown>) => {
+    await s.clock.advance(1000)
+    await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } } as any)
+    await $.turn.start({ turnId: id, text: 'hi' })
+    await work()
+    await $.turn.complete({ turnId: id, isAborted: false, answer: '' } as any)
+  }
+  const calls = async (args: string): Promise<string> =>
+    (await $.command.run({ command: 'calls', args, presentation: { isFullscreen: false, columns: 100 } } as any)).text ?? ''
+  await ask('t1', () => $.tool.call({ tool: 'WebFetch', url: 'https://example.com/a', prompt: 'x' }))
+  await ask('t2', async () => {
+    await $.tool.call({ tool: 'Read', file_path: '/w/a.ts' })
+    await $.tool.call({ tool: 'Edit', file_path: '/w/a.ts', old_string: 'a', new_string: 'b' })
+    await $.tool.call({ tool: 'Bash', command: 'npm test' })
+  })
+  const last = await calls('')
+  expect(last.indexOf('階段')).toBeLessThan(last.indexOf('行為鏈    查本地 → 修改 → 驗證✘'))
+  expect(last).toMatch(/▍自動載入的規則檔.*\nCLAUDE\.md  sub\/CLAUDE\.md/)
+  expect(last).toMatch(/沒偵測到：上網、MCP、Skill、子代理$/)
+  expect(last.includes('example.com')).toBe(false)
+  // 往回翻：第一輪的明細還在，而且沒有混到第二輪
+  const [first = '', second = ''] = (await calls('2 sum')).split('── 第 2 輪')
+  expect([first.includes('打開      https://example.com/a'), first.includes('a.ts')]).toEqual([true, false])
+  expect([second.includes('修改 1    a.ts'), second.includes('example.com')]).toEqual([true, false])
+  expect((await calls('log')).includes('行為鏈')).toBe(false)
+  expect(await calls('sum log')).toMatch(/^用法/)
+})
+
+test('腳本改的檔案：從修改時間看出來，沒動到的不算', async ($, on) => {
+  const times: Record<string, number> = { '/w/src/a.js': 1, '/w/b.js': 1 }
+  on('fs.stat', (_: unknown, e: any) => ({ value: { mtimeMs: times[e.path] ?? 0, kind: 'file', size: 1, isLink: false } }))
+  const s = await setup($, on, e => {
+    if (e.command?.startsWith('python3')) { times['/w/src/a.js'] = 2; e.files.add('/w/c.js') }
+    return { result: { stdout: '' }, text: '' }
+  })
+  s.files.add('/w/src/a.js').add('/w/b.js')
+  await begin($)
+  await $.tool.call({ tool: 'Read', file_path: '/w/b.js' })
+  await $.tool.call({ tool: 'Bash', command: "python3 - <<'E'\np='src/a.js'\nopen(p,'w').write('x')\nopen('c.js','w')\nE\nnpm test" })
+  await $.turn.complete({ turnId: 't1', isAborted: false, answer: '' } as any)
+  const out: string = (await $.command.run({ command: 'calls', args: 'sum', presentation: { isFullscreen: false, columns: 100 } } as any)).text ?? ''
+  expect(out).toMatch(/行為鏈 {4}查本地 → 修改 → 驗證✔/)
+  expect(out).toMatch(/讀取 1 {4}b\.js\n新增 1 {4}c\.js\n修改 1 {4}src\/a\.js/)
+})
+
 test('面板：畫得出來，點標題會收合', async ($, on) => {
   const s = await setup($, on)
   await begin($)

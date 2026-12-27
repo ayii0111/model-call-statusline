@@ -7,6 +7,7 @@ import type { CmdKind, Fails, SlowKind, Use } from '../types'
 
 export const emptyUse = (): Use => ({
   edit: [], write: [], read: [], web: [], others: [], created: [], mcp: [], skill: [], agent: [],
+  log: { visits: [], tally: [], checks: [], parts: [], same: [] },
   bash: { calls: 0, acts: [], searches: [], hosts: [], reads: [], news: [], mods: [], dels: [], cmds: [] },
 })
 
@@ -92,7 +93,10 @@ export function detailOf(name: string, args: Record<string, unknown>): string {
 }
 
 // 暫存區的檔案不計：多半是模型自己的中間產物，混進來會蓋掉真正動到的檔案
-export const isTemp = (p: string) => /^(\/private)?\/(tmp|var\/folders)\/|[\\/]AppData[\\/]Local[\\/]Temp[\\/]/i.test(p)
+// 專案本身就放在暫存區時例外：工作目錄底下的都算
+let root = ''
+export const setRoot = (cwd: string) => { root = cwd }
+export const isTemp = (p: string) => !(root !== '' && p.startsWith(`${root}/`)) && /^(\/private)?\/(tmp|var\/folders)\/|[\\/]AppData[\\/]Local[\\/]Temp[\\/]/i.test(p)
 
 // ============================================================
 // Bash 改了哪些檔

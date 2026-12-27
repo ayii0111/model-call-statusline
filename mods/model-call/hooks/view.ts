@@ -420,17 +420,22 @@ function timeTail(think: number, gen: number, exec: string, label = '執行'): s
 // /calls 的表格；思考與生成不到一秒的留空
 export function recordTable(items: Merged[], C: Config, cols: number): string[] {
   const sec = (ms: number) => (ms >= 1000 ? fmt(ms) : '')
+  // 階段只在換的時候寫，看得出從哪裡開始做另一件事
+  let phase = ''
   const rows = items.map(h => {
-    if (h.kind === 'think') return ['✻ 思考', '', '', '', '', fmt(h.ms), '', '']
-    if (h.kind === 'reply') return ['✎ 回覆', '', `${kchars(h.chars)} 字`, '', '', sec(h.think), '', fmt(h.ms)]
+    if (h.kind === 'think') return ['', '✻ 思考', '', '', '', '', fmt(h.ms), '', '']
+    if (h.kind === 'reply') return ['', '✎ 回覆', '', `${kchars(h.chars)} 字`, '', '', sec(h.think), '', fmt(h.ms)]
     const hasDiff = h.add !== undefined || h.del !== undefined
+    const isNew = h.phase !== undefined && h.phase !== phase
+    phase = h.phase ?? phase
     return [
+      isNew ? phase : '',
       `${h.isError ? '✘' : '✔'} ${toolLabel(h.name)}${h.count > 1 ? `×${h.count}` : ''}`,
       h.attr.split(':').pop() ?? '', C.maxlen > 0 ? truncw(h.param, C.maxlen) : h.param,
       hasDiff ? `+${h.add ?? 0}` : '', hasDiff ? `−${h.del ?? 0}` : '', sec(h.think), sec(h.genMs), fmt(h.ms),
     ]
   })
-  return table([['  工具', 'Skill', '對象', '增', '刪', '思考', '生成', '執行'], ...rows], cols, { right: [3, 4, 5, 6, 7], flex: 2 })
+  return table([['階段', '  工具', 'Skill', '對象', '增', '刪', '思考', '生成', '執行'], ...rows], cols, { right: [4, 5, 6, 7, 8], flex: 3 })
 }
 
 export function recordLine(h: Merged, C: Config): Line {

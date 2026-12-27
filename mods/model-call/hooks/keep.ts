@@ -1,14 +1,30 @@
 // 跟著對話保存的那一份：關掉、重啟後 resume 回來，狀態列與面板還有東西可看。
 // 引擎每輪寫進對話紀錄一次，所以只留最近一輪，並限制大小，不讓對話紀錄越來越肥。
 
+import { compactLog, emptyLog, mergeLog } from './log'
 import { curTurn } from './view'
-import type { Turn, Use } from '../types'
+import type { AgentLive, Past, Turn, Use, UseLog } from '../types'
 
 const KEEP_CHARS = 20_000
 const size = (v: unknown) => JSON.stringify(v).length
 
+// 改寫主線與各子代理的明細
+const withLog = <T extends { use: Use; agents: AgentLive[] }>(t: T, fn: (l: UseLog) => UseLog): T => ({
+  ...t, use: { ...t.use, log: fn(t.use.log) }, agents: t.agents.map(a => ({ ...a, use: { ...a.use, log: fn(a.use.log) } })),
+})
+
+// 已結束的幾輪，給 /calls 用。同一輪（背景任務喚醒、中斷後併回）以新的為準
+const PAST_KEEP = 10
+export function addPast(list: Past[], t: Turn): Past[] {
+  const { startedAt, endedAt, isAborted, use, agents } = t
+  return [...list.filter(p => p.startedAt !== startedAt), withLog({ startedAt, endedAt, isAborted, use, agents }, compactLog)].slice(-PAST_KEEP)
+}
+
 // 太大時從最舊的步驟開始捨；連累計都放不下就不存
-export function keepable(t: Turn): Turn | null {
+export function keepable(full: Turn): Turn | null {
+  let t = withLog(full, compactLog)
+  // 明細太多時整份不留，累計列與檔案比它重要
+  if (size({ ...t, hist: [] }) > KEEP_CHARS) t = withLog(full, emptyLog)
   const hist = [...curTurn(t.hist)]
   let left = size({ ...t, hist })
   while (left > KEEP_CHARS && hist.length > 0) left -= size(hist.shift()) + 1
@@ -38,6 +54,7 @@ function mergeUse(a: Use, b: Use): Use {
   return {
     edit: union(a.edit, b.edit), write: union(a.write, b.write), read: union(a.read, b.read), created: union(a.created, b.created),
     web: union(a.web, b.web), others: union(a.others, b.others), mcp: union(a.mcp, b.mcp), skill: union(a.skill, b.skill), agent: union(a.agent, b.agent),
+    log: mergeLog(a.log, b.log),
     bash: {
       calls: calls + b.bash.calls, cmds: merged,
       acts: union(lists.acts, b.bash.acts), searches: union(lists.searches, b.bash.searches), hosts: union(lists.hosts, b.bash.hosts),

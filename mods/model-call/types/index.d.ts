@@ -18,12 +18,18 @@ export type HistItem =
       detail?: string // 展開面板用：完整指令、網址、MCP 參數；只留最近一輪
       why?: string    // 失敗原因
       web?: string[]  // 用什麼上網
+      phase?: Phase   // 屬於哪一種行為，行為鏈用
+      isEdit?: boolean // 不是「修改」階段，但順便改了檔案（例如改完接著跑測試）
+      waitMs?: number // 等你核准多久
     }
   | { kind: 'think'; ms: number; at: number }
   // 一段文字回覆；/calls 只畫接在思考後面的（帶著那段思考的秒數）。
   | { kind: 'reply'; ms: number; chars: number; at: number }
   // 新的一輪從這裡開始；紀錄跨輪保留，靠它分出輪與輪。
   | { kind: 'divider'; at: number }
+
+// 一次呼叫在做哪一種事
+export type Phase = '查本地' | '上網' | '修改' | '執行' | '驗證' | '提交' | 'MCP' | 'Skill' | '委派' | '問你'
 
 // 超時門檻的類型，見 docs/耗時標準.md
 export type SlowKind = 'search' | 'run' | 'web' | 'browser' | 'edit' | 'agent' | 'think'
@@ -39,6 +45,7 @@ export type Running = {
   slow?: SlowKind
   waitingSince?: number   // 權限對話框跳出的時間；有值 = 正在等使用者核准
   execAt?: number         // 真正開始執行的時間（核准之後）
+  waitMs?: number         // 等核准花了多久
 }
 
 // 本輪的子代理，與主線分開統計。它自己的 tool.call 帶著 agentId，用來看它在裡面做什麼。
@@ -84,6 +91,7 @@ export type Use = {
   mcp: string[]      // 「server 工具」
   skill: string[]    // 只記自動觸發的
   agent: string[]
+  log: UseLog        // 摘要用的明細
   bash: {
     calls: number
     acts: string[]      // 「程式 動作」，見 bash-parse
@@ -97,6 +105,20 @@ export type Use = {
     cmds: { name: string; kind: CmdKind; files: string[]; dirs: string[] }[]
   }
 }
+
+// /calls 摘要用的明細，見 log.ts。每一項都有筆數上限。
+export type UseLog = {
+  // sites 是打開的網站；found 是搜尋結果裡出現的，more 是沒列進來的數量
+  visits: { by: string; what: string; sites: string[]; found: string[]; more: number; isError: boolean }[]
+  tally: { key: string; isMcp: boolean; calls: number; errors: number; reason: string; isLastError: boolean; ms: number; inputs: string[] }[]
+  checks: { name: string; isError: boolean; at: number }[]               // 測試、型別檢查、建置
+  codeAt?: number                                                        // 最後一次改到程式碼的時間
+  parts: { path: string; total: number; ranges: [number, number][] }[]   // Read 讀了哪幾行
+  same: { h: string; what: string; n: number }[]                         // 一模一樣的動作做了幾次
+}
+
+// 已結束的一輪，給 /calls 往回看摘要
+export type Past = { startedAt: number; endedAt?: number; isAborted?: boolean; use: Use; agents: AgentLive[] }
 
 // 失敗：total 是本輪次數；streaks 是各工具「連續」失敗，成功一次就移除。
 export type Fails = {
@@ -140,6 +162,9 @@ export type View = {
 
 declare module 'claude-code' {
   interface PluginState {
-    'model-call': { turn: Shaped<Turn | null>; view: Shaped<View | null>; saved: Shaped<Turn | null>; panel: Shaped<Record<string, boolean>> }
+    'model-call': {
+      turn: Shaped<Turn | null>; view: Shaped<View | null>; saved: Shaped<Turn | null>; panel: Shaped<Record<string, boolean>>
+      past: Shaped<Past[]>; rules: Shaped<string[]>
+    }
   }
 }

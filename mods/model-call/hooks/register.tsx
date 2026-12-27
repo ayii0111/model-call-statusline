@@ -8,14 +8,15 @@ model-call 在狀態列即時顯示本輪用了哪些工具、動了幾個檔案
 model-call (plugins-hybrid marketplace)
 
 ## 指令用法:
-- 指令抽象格式: /model-call [on|off|auto] | /calls [輪數|all] | /fold [expand|collapse|auto]
+- 指令抽象格式: /model-call [on|off|auto] | /calls [輪數|all] [sum|log] | /fold [expand|collapse|auto]
 - /model-call: 開啟展開面板；區塊標題可用滑鼠點擊展開／收合，Esc 關閉
 - /model-call auto: 每秒更新，螢幕上鎖時暫停（預設）；上鎖狀態來自 process-cost-trace，沒安裝就一直更新
 - /model-call on: 一律每秒更新
 - /model-call off: 不每秒更新，只在有新動作時更新。on／off／auto 對所有 session 有效
-- /calls: 列出最近 1 輪的工具調用紀錄
-- /calls <輪數>: 列出最近 N 輪的調用紀錄（舊的在上）；resume 後只保留最後一輪
-- /calls all: 列出本 session 全部輪次的調用紀錄
+- /calls: 最近 1 輪的逐筆紀錄與摘要；摘要在最下面，整理參考了什麼、上了哪些網站、哪裡出錯
+- /calls <輪數>: 最近 N 輪（舊的在上）；resume 後只保留最後一輪
+- /calls all: 本 session 全部輪次；摘要只留最近 10 輪
+- /calls sum: 只看摘要；/calls log: 只看逐筆紀錄。可與輪數併用，例如 /calls 3 sum
 - /fold: 在「展開」與「收合」之間切換，只用 toast 告知（對話進行中可用，適合綁熱鍵）
 - /fold expand: 展開，狀態列還有空位時補上最近幾筆紀錄
 - /fold collapse 或 auto: 收合（預設），最多 3 列
@@ -45,18 +46,27 @@ import { isLocked, parseMode, screenFile } from './clock'
 import type { TickMode } from './clock'
 import { DEFAULTS, parseConfig } from './config'
 import type { Config } from './config'
-import { keepable, mergeAborted, restored } from './keep'
-import { fitLine, hex, plainLine, tsvLine } from './layout'
+import { digest } from './digest'
+import { addPast, keepable, mergeAborted, restored } from './keep'
+import { fitLine, hex, tsvLine } from './layout'
+import { phaseOf, record } from './log'
 import { isOpen, panelSections } from './panel'
-import { add, detailOf, emptyUse, failKey, isNotRun, isTemp, markResult, reasonOf, slowKind, slowLevel, toolLabel, useEnd, useStart, webTools } from './usage'
+import { add, detailOf, emptyUse, failKey, isNotRun, isTemp, markResult, reasonOf, setRoot, slowKind, slowLevel, useEnd, useStart, webTools } from './usage'
 import { DIFF_TOOLS, buildView, foldMerge, pickRows, recordTable, splitTurns, stackView } from './view'
 import type { Rows } from './view'
-import type { HistItem, Turn } from '../types'
+import { changesOf, hasEdits, toWatch, withChanges } from './watch'
+import type { Times } from './watch'
+import type { HistItem, Past, Turn } from '../types'
 
 // 欄位有變動時換 shape，舊版存的值就不會被拿來用
-const turnAtom = atom({ plugin: 'model-call', key: 'turn' } as const, null, { shape: 'turn-7' })
+const turnAtom = atom({ plugin: 'model-call', key: 'turn' } as const, null, { shape: 'turn-8' })
 // 最近一輪的副本，跟著對話保存；resume 時由引擎帶回來
-const savedAtom = atom({ plugin: 'model-call', key: 'saved' } as const, null, { shape: 'turn-7' })
+const savedAtom = atom({ plugin: 'model-call', key: 'saved' } as const, null, { shape: 'turn-8' })
+// 已結束的幾輪的累計，給 /calls 往回看；不放在 turn 裡，免得每次更新都要複製
+const pastAtom = atom({ plugin: 'model-call', key: 'past' } as const, [], { shape: 'past-1' })
+// 自動載入的規則檔（CLAUDE.md 等），整個 session 都在上下文裡
+const rulesAtom = atom({ plugin: 'model-call', key: 'rules' } as const, [], { shape: 'rules-1' })
+const MAX_RULES = 40
 const viewAtom = atom({ plugin: 'model-call', key: 'view' } as const, null, { shape: 'view-3' })
 // 面板各區塊的展開狀態
 const panelAtom = atom({ plugin: 'model-call', key: 'panel' } as const, {}, { shape: 'panel-1' })
@@ -140,6 +150,8 @@ function diffOf(name: string, result: unknown): { add: number; del: number } | u
   return { add: plus, del: minus }
 }
 
+const textOf = (r: { text?: unknown; result?: unknown }) => (typeof r.text === 'string' ? r.text : typeof r.result === 'string' ? r.result : '')
+
 // 這些檔案現在在不在；查不到（被拒絕等）的不列
 async function probe($: EngineInterface, paths: string[]): Promise<Map<string, boolean>> {
   const found = new Map<string, boolean>()
@@ -147,6 +159,19 @@ async function probe($: EngineInterface, paths: string[]): Promise<Map<string, b
     try { found.set(p, await $.fs.exists(p)) } catch {}
   }))
   return found
+}
+
+async function addRules($: EngineInterface, paths: string[]): Promise<void> {
+  await update($, rulesAtom, l => [...new Set([...l, ...paths])].slice(0, MAX_RULES)).catch(() => {})
+}
+
+// 這些檔案的修改時間，見 watch.ts
+async function timesOf($: EngineInterface, paths: string[]): Promise<Times> {
+  const out: Times = new Map()
+  await Promise.all(paths.map(async p => {
+    try { out.set(p, (await $.fs.exists(p)) ? (await $.fs.stat(p)).mtimeMs : null) } catch {}
+  }))
+  return out
 }
 
 // ============================================================
@@ -345,8 +370,8 @@ export const register: Register = on => {
     }).catch(() => {})
     await $.command.register({
       name: COMMAND,
-      description: '列出最近幾輪對話的工具調用紀錄（預設 1 輪；all = 全部）',
-      argumentHint: '[輪數|all]',
+      description: '這一輪參考了什麼、上了哪些網站、哪裡出錯，以及逐筆紀錄（sum 只看摘要，log 只看紀錄）',
+      argumentHint: '[輪數|all] [sum|log]',
     }).catch(() => {})
     await $.command.register({
       name: FOLD_COMMAND,
@@ -448,11 +473,15 @@ export const register: Register = on => {
     )
   })
 
-  // ---- /calls [N|all]：把最近 N 輪的紀錄印在對話裡 ----
+  // ---- /calls [N|all] [sum|log]：把最近 N 輪的紀錄與摘要印在對話裡 ----
+  // 摘要放在紀錄下面：終端機印完停在最底，先看到的就是它
   on('command.run', { command: COMMAND }, async ($, e) => {
-    const arg = e.args.trim()
+    const words = e.args.trim().split(/\s+/).filter(w => w !== '')
+    const mode = words.find(w => w === 'sum' || w === 'log')
+    const rest = words.filter(w => w !== mode)
+    const arg = rest[0] ?? ''
     const want = arg === '' ? 1 : arg === 'all' ? Infinity : /^\d+$/.test(arg) ? Number(arg) : NaN
-    if (!(want >= 1)) return { text: `用法：/${COMMAND} [輪數|all]，例如 /${COMMAND} 3` }
+    if (!(want >= 1) || rest.length > 1) return { text: `用法：/${COMMAND} [輪數|all] [sum|log]，例如 /${COMMAND} 3 sum` }
 
     const t = await read($, turnAtom)
     const cfg = await loadConfig($)
@@ -460,7 +489,12 @@ export const register: Register = on => {
     if (turns.length === 0) return { text: '這個 session 還沒有調用紀錄（resume 後只保留最後一輪）。' }
 
     const shown = turns.slice(-Math.min(want, turns.length))
-    const cols = Math.max(40, e.presentation.columns - 4)
+    const [cwd, home, rules] = [await $.session.cwd(), await homeDir($), await read($, rulesAtom)]
+    const pasts: Past[] = [...(await read($, pastAtom)).filter(p => p.startedAt !== t?.startedAt), ...(t === null ? [] : [t])]
+      .sort((x, y) => x.startedAt - y.startedAt)
+    const used = new Set<number>()
+    // 指令的輸出會縮排 5 欄，再留一點餘裕
+    const cols = Math.max(40, e.presentation.columns - 8)
     const pad = (n: number) => String(n).padStart(2, '0')
     const when = (ms: number) => {
       const d = new Date(ms)
@@ -472,12 +506,21 @@ export const register: Register = on => {
     shown.forEach((turn, i) => {
       const k = turns.length - shown.length + i + 1
       out.push('', `── 第 ${k} 輪 · ${when(turn.at)} ──`)
-      const counts = new Map<string, number>()
-      for (const h of turn.items) if (h.kind === 'tool') counts.set(toolLabel(h.name), (counts.get(toolLabel(h.name)) ?? 0) + 1)
-      if (counts.size > 0) out.push(`🔧 ${[...counts].sort().map(([n, c]) => (c > 1 ? `${n}×${c}` : n)).join(' ')}`)
-      const { merged } = foldMerge([turn.items])
-      if (merged.length === 0) out.push('（沒有工具調用）')
-      else out.push('', ...recordTable(merged, cfg, cols))
+      if (mode !== 'sum') {
+        const { merged } = foldMerge([turn.items])
+        if (merged.length === 0) out.push('（沒有工具調用）')
+        else out.push('', ...recordTable(merged, cfg, cols), '')
+      }
+      if (mode === 'log') return
+      // 這一輪的累計：開始時間不晚於這批紀錄的，取最近的一份
+      const lastAt = turn.items[turn.items.length - 1]!.at
+      const p = pasts.filter(x => x.startedAt <= lastAt).pop()
+      if (p === undefined || used.has(p.startedAt)) { out.push('（這一輪的摘要已不保留）'); return }
+      used.add(p.startedAt)
+      out.push(...digest(p, turn.items, {
+        cwd, home, cols, now: Date.now(), isRunning: t?.isRunning === true && p.startedAt === t.startedAt,
+        rules: i === shown.length - 1 ? rules : [],   // 每輪都一樣，只列一次
+      }))
     })
     return { text: out.join('\n') }
   })
@@ -564,6 +607,7 @@ export const register: Register = on => {
         const t = await read($, turnAtom)
         const kept = t === null ? null : keepable(t)
         await update($, savedAtom, () => kept, { lasts: 'transcript' })
+        if (t !== null) await update($, pastAtom, list => addPast(list, t))
       } catch {}
     }
     return next(e)
@@ -704,15 +748,23 @@ export const register: Register = on => {
     let facts: BashFacts | undefined
     let touched: string[] = []
     let before = new Map<string, boolean>()
+    let times: Times = new Map()
     const inspect = async () => {
+      const cwd = await $.session.cwd()
+      setRoot(cwd)
       if (name !== 'Bash') return
-      const f = parseBash(str(args.command), await $.session.cwd(), await homeDir($))
+      const f = parseBash(str(args.command), cwd, await homeDir($))
       facts = f
       touched = [...new Set([...f.writes, ...f.deletes])].filter(p => !isTemp(p)).slice(0, MAX_PROBE)
       before = await probe($, touched)
+      const t = await read($, turnAtom)
+      const use = e.agentId === undefined ? t?.use : t?.agents.find(x => x.id === e.agentId)?.use
+      times = await timesOf($, toWatch(str(args.command), f, use, cwd, await homeDir($)).filter(p => !touched.includes(p)))
     }
     // 執行後的檔案狀態；不是 Bash 就沒有
     const bashAfter = async () => (facts ? { facts, before, after: touched.length > 0 ? await probe($, touched) : before } : undefined)
+    // 工具結果，補上腳本改掉的檔案
+    const resultOf = async (result: unknown) => (times.size > 0 ? withChanges(result, changesOf(times, await timesOf($, [...times.keys()]))) : result)
 
     // 子代理的工具不進主線的累計與紀錄，記在它自己的統計裡。
     if (e.agentId !== undefined) {
@@ -731,10 +783,14 @@ export const register: Register = on => {
       try {
         const cfg = await loadConfig($)
         const isError = sr.isError === true || sr.deny !== undefined
-        const bash = await bashAfter()
+        const [bash, result] = [await bashAfter(), await resultOf(sr.result)]
         await mut($, t => {
-          const a = t.agents.find(x => x.id === aid)
-          if (a) { useEnd(a.use, name, args, sr.result, isError, cfg.ex, bash); a.lastEventAt = Date.now() }
+          const a =t.agents.find(x => x.id === aid)
+          if (!a) return
+          const end = Date.now()
+          useEnd(a.use, name, args, result, isError, cfg.ex, bash)
+          record(a.use.log, { name, args, result, text: sr.deny ?? textOf(sr), isError, ms: end - start, at: end, facts }, cfg.ex)
+          a.lastEventAt = end
         })
       } catch {}
       return sr
@@ -761,9 +817,9 @@ export const register: Register = on => {
       const end = Date.now()
       const cfg = await loadConfig($)
       const isError = r.isError === true || r.deny !== undefined
-      const text = r.deny ?? (typeof r.text === 'string' ? r.text : typeof r.result === 'string' ? r.result : '')
+      const text = r.deny ?? textOf(r)
       const diff = isError ? undefined : diffOf(name, r.result)
-      const bash = await bashAfter()
+      const [bash, result] = [await bashAfter(), await resultOf(r.result)]
       const rec = typeof r.result === 'object' && r.result !== null ? (r.result as { backgroundTaskId?: unknown; status?: unknown }) : undefined
       const web = webTools(name, facts)
       const detail = detailOf(name, args)
@@ -789,9 +845,15 @@ export const register: Register = on => {
         const item: HistItem = { kind: 'tool', id, name, param, attr: run?.attr ?? t.attr, isError, ms, genMs: gen, at: start - gen, slow, ...diff }
         if (detail !== '') item.detail = detail
         if (web.length > 0) item.web = web
+        const phase = phaseOf(name, str(args.command), facts)
+        if (phase) item.phase = phase
+        // 同一個指令改了檔又跑測試時，行為鏈兩段都要有
+        if (name === 'Bash' && hasEdits(result, facts)) { if (phase === '執行') item.phase = '修改'; else if (phase !== '修改') item.isEdit = true }
+        if (run?.waitMs) item.waitMs = run.waitMs
         if (isError) item.why = reasonOf(text).slice(0, 200)
         t.hist.push(item)
-        useEnd(t.use, name, args, r.result, isError, cfg.ex, bash)
+        useEnd(t.use, name, args, result, isError, cfg.ex, bash)
+        record(t.use.log, { name, args, result, text, isError, ms, at: end, facts }, cfg.ex)
         markResult(t.fails, failKey(name, facts), isError, text)
         if (!(isError && isNotRun(text)) && slowLevel(slow, ms, cfg.slow) === 2) t.slowest = { name, param, ms }
       })
@@ -806,7 +868,10 @@ export const register: Register = on => {
       const now = Date.now()
       await mut($, t => {
         const run = t.running.find(x => x.id === id)
-        if (run) { run.execAt = now; delete run.waitingSince }
+        if (!run) return
+        if (run.waitingSince !== undefined) run.waitMs = now - run.waitingSince
+        run.execAt = now
+        delete run.waitingSince
       }).catch(() => {})
     }
     return next(e)
@@ -881,6 +946,18 @@ export const register: Register = on => {
         if (r) r.waitingSince = now
       })
     } catch {}
+    return next(e)
+  })
+
+  // ---- 自動載入的規則檔：不是工具讀的，但每輪都在上下文裡 ----
+  // 開場載入的（CLAUDE.md、@ 引用、記憶）在 prompt.context；讀到子目錄才載入的在 InstructionsLoaded
+  on('prompt.context', async ($, e, next) => {
+    const r = await next(e)
+    await addRules($, (r.instructionFiles ?? e.instructionFiles ?? []).map(f => f.path))
+    return r
+  })
+  on('classic.InstructionsLoaded', async ($, e, next) => {
+    await addRules($, [e.file_path])
     return next(e)
   })
 
