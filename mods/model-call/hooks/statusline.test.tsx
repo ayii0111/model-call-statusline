@@ -83,14 +83,50 @@ test('背景任務：啟動後顯示，收到結束通知才移除', async ($, o
   await $.tool.call({ tool: 'Bash', command: 'npm run dev', description: '跑伺服器', run_in_background: true })
   await $.turn.complete({ turnId: 't1', isAborted: false, answer: '' } as any)
   expect((await s.lines()).some(l => l.includes('⧗ 背景 1  跑伺服器'))).toBe(true)
-  await $.prompt.submit({ text: '<task-notification><task-id>b1</task-id></task-notification>', wait: false, isMeta: true, origin: { kind: 'task-notification' } } as any)
+  const text = '<task-notification><task-id>b1</task-id></task-notification>'
+  await $.prompt.submit({ text, wait: false, isMeta: true, origin: { kind: 'task-notification' } } as any)
+  await $.turn.start({ turnId: 't2', text })
   const woken = await s.lines()
   expect(woken.some(l => l.includes('⧗'))).toBe(false)
   // 背景任務喚醒的，接續原本那一輪；用戶自己提問才重新累計
   expect(woken.some(l => l.includes('Run: npm(dev)'))).toBe(true)
-  await $.turn.complete({ turnId: 't1', isAborted: false, answer: '' } as any)
+  await $.turn.complete({ turnId: 't2', isAborted: false, answer: '' } as any)
   await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } } as any)
+  await $.turn.start({ turnId: 't3', text: 'hi' })
   expect((await s.lines()).some(l => l.includes('Run: npm'))).toBe(false)
+})
+
+test('模型開始處理新提問才換新的累計；被擋下的不動，排隊的各算各的', async ($, on) => {
+  on('prompt.submit', (_: unknown, e: any) => ({ text: e.text }))
+  const s = await setup($, on)
+  const submit = (text: string, turnId?: string) => $.prompt.submit({ text, turnId, wait: false, origin: { kind: 'composer' } } as any)
+  const start = (turnId: string, text: string) => $.turn.start({ turnId, text })
+  const end = (turnId: string) => $.turn.complete({ turnId, isAborted: false, answer: '' } as any)
+  const read = (p: string) => $.tool.call({ tool: 'Read', file_path: p })
+  const head = async () => (await s.lines()).find(l => l.startsWith('⏵⏵ model-call'))
+  await submit('a')
+  await start('t1', 'a')
+  await read('/w/a.ts')
+  // 回覆途中排了兩則，這一輪不受影響
+  await submit('b', 't1')
+  await submit('c', 't1')
+  await read('/w/b.ts')
+  expect(await head()).toBe('⏵⏵ model-call  Files: Read×2檔')
+  await end('t1')
+  // 夾在中間的背景任務喚醒接續前一輪，不佔掉排隊的
+  await start('t2', '<task-notification><task-id>x</task-id></task-notification>')
+  expect(await head()).toBe('⏵⏵ model-call  Files: Read×2檔')
+  await end('t2')
+  for (const [id, text] of [['t3', 'b'], ['t4', 'c']] as const) {
+    await start(id, text)
+    await read(`/w/${text}.md`)
+    await end(id)
+    expect(await head()).toBe('⏵⏵ model-call  Files: Read×1檔')
+  }
+  // 送出後沒有 turn.start（被 settings hook 擋下）：維持原樣，也不會一直讀秒
+  await submit('/blocked')
+  await s.clock.advance(5000)
+  expect(await head()).toBe('⏵⏵ model-call  Files: Read×1檔')
 })
 
 test('這一輪被中斷時，上一次的紀錄留著', async ($, on) => {

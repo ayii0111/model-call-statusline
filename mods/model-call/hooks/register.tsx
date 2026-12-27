@@ -219,31 +219,13 @@ async function mut($: EngineInterface, fn: (t: Turn) => void) {
 const genMs = new Map<string, number>()
 
 // ============================================================
-// 被 settings hook 擋下的提問（見 prompt.submit 的說明）
+// 一輪的開始（見 prompt.submit 的說明）
 // ============================================================
-// block 比 prompt.submit 早到時，多久之內的都算同一次提問
-const BLOCK_WINDOW_MS = 3000
-let blockedAt = 0
-// prompt.submit 開新一輪之前的樣子；turn.start 到了就清掉
-let beforeSubmit: { turn: Turn | null } | null = null
+// 已經送出、模型還沒開始處理的用戶提問數
+let asks = 0
 // 用戶這次提問之前的紀錄；這一輪被中斷時用來救回，正常結束就丟掉
 let lastTurn: Turn | null = null
-
-// 擋下有兩種寫法：decision:"block"（block）與 continue:false（preventContinuation）。
-// 後者輸入框會清空，/code 就是用這種。
-async function onPromptBlock<R extends { block?: string; preventContinuation?: true }>($: EngineInterface, r: R): Promise<R> {
-  if (r.block === undefined && r.preventContinuation !== true) return r
-  if (beforeSubmit !== null) {
-    const { turn } = beforeSubmit
-    beforeSubmit = null
-    await update($, turnAtom, () => turn)
-    stopClock()
-    void publish($, true)
-  } else {
-    blockedAt = Date.now()
-  }
-  return r
-}
+const isNotice = (text: string) => text.trimStart().startsWith('<task-notification')
 
 // ============================================================
 // 顯示
@@ -536,17 +518,17 @@ export const register: Register = on => {
     return {}
   })
 
-  // ---- 一輪的開始：閒置時送出的提問（不是插進進行中那一輪的） ----
+  // ---- 一輪的開始 ----
   //
-  // 被 settings hook 擋下的提問（/model-call-expand、/code 這種在本機做完就
-  // block 的指令）不會有 turn.start / turn.complete。照常開一輪就會卡在
-  // 「思考中」一直讀秒，上一輪的紀錄也白白被洗掉。
+  // 只有模型開始處理用戶的新提問（turn.start）才換新的累計；prompt.submit 只記下有人提問。
+  // 本機指令、被 settings hook 擋下的提問都不會有 turn.start，所以什麼都不會動到。
   //
-  // 擋下的消息不會出現在 prompt.submit 的結果（drop 是空的），只有 classic hook
-  // 的結果看得到，而且兩者誰先到不一定，所以兩邊都接：
-  //   block 先到 —— 記下時間，prompt.submit 看到剛被擋過就不開新的一輪
-  //   block 後到 —— 新的一輪已經開了，退回開之前的樣子
-  // turn.start 一到就代表提問真的送出去了，不必再退。
+  // 實測的事件順序（2.1.358）：
+  //   一般提問       prompt.submit → turn.start（此時 submit 的 next 還沒返回，要在 next 之前記）
+  //   mod 指令       只有 command.run
+  //   回覆途中的提問 按下 Enter 時就有 prompt.submit（帶進行中的 turnId），之後兩種可能：
+  //                  併進這一輪（沒有 turn.start），或這一輪結束後另開一輪（只有 turn.start）
+  //   背景任務喚醒   prompt.submit → turn.start，文字都是 <task-notification>
   on('prompt.submit', async ($, e, next) => {
     // 背景任務結束的通知
     if (e.origin?.kind === 'task-notification') {
@@ -556,32 +538,22 @@ export const register: Register = on => {
         for (const a of t.agents) if (ids.includes(a.id)) a.endedAt ??= Date.now()
       }).catch(() => {})
     }
-    const r = await next(e)
-    const isBlocked = r.drop !== undefined || Date.now() - blockedAt < BLOCK_WINDOW_MS
-    blockedAt = 0
-    if (isBlocked) return r
-    // 自己的指令只是翻看或切換顯示，不算新的一輪，否則累計列與紀錄會被它洗掉。
-    const cmd = e.command?.name
-    if (e.turnId === undefined && e.isMeta !== true && (cmd === undefined || ![COMMAND, FOLD_COMMAND, PANEL_COMMAND].includes(cmd))) {
-      const now = Date.now()
-      await update($, turnAtom, prev => {
-        beforeSubmit = { turn: prev }
-        const isWake = e.origin?.kind === 'task-notification'
-        lastTurn = isWake ? null : prev
-        return isWake ? wake(now, prev) : freshTurn(now, prev)
-      })
-      startClock($)
-      void publish($)
-    }
-    return r
+    // 閒置時送出的從 1 算起：先前併進別輪或被擋下的，不會再有自己的 turn.start
+    else if (e.isMeta !== true) asks = e.turnId === undefined ? 1 : asks + 1
+    return next(e)
   })
 
   on('turn.start', async ($, e, next) => {
     if (e.agentId === undefined) {
-      beforeSubmit = null
       const now = Date.now()
-      // 沒經過 prompt.submit 就開始的一輪（例如背景任務喚醒）也要有紀錄。
-      await update($, turnAtom, t => (t === null || !t.isRunning ? wake(now, t) : t))
+      const isAsk = asks > 0 && !isNotice(e.text)
+      if (isAsk) asks -= 1
+      await update($, turnAtom, prev => {
+        lastTurn = isAsk ? prev : null
+        if (isAsk) return freshTurn(now, prev)
+        // 不是用戶提問開始的，接續原本那一輪
+        return prev === null || !prev.isRunning ? wake(now, prev) : prev
+      })
       startClock($)
       void publish($)
     }
@@ -960,10 +932,6 @@ export const register: Register = on => {
     await addRules($, [e.file_path])
     return next(e)
   })
-
-  // ---- 提問被 settings hook 擋下 ----
-  on('classic.UserPromptSubmit', async ($, e, next) => onPromptBlock($, await next(e)))
-  on('classic.UserPromptExpansion', async ($, e, next) => onPromptBlock($, await next(e)))
 
   // ---- 藏起每輪結尾的「✻ Cooked for 49s」 ----
   // 兩種情況照舊顯示：ctrl+o 的完整紀錄，以及它在提示「還在等背景代理」時。
