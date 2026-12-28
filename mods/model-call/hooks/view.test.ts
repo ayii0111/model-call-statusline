@@ -28,7 +28,7 @@ test('累計列：檔案數而不是次數，沒用到的不顯示', () => {
   t.use.bash = { calls: 9, acts: ['git', 'curl', 'git commit', 'docker', 'git push'], searches: ['/s'], hosts: [], reads: ['/c'], news: ['/d'], mods: [], dels: [],
     cmds: [{ name: 'grep', kind: 'read', files: ['/c'], dirs: ['/s'] }, { name: 'cat', kind: 'read', files: [], dirs: [] }, { name: 'echo>', kind: 'write', files: ['/d'], dirs: [] }] }
   expect(plainLine(headLine(t, DEFAULTS), 200)).toBe(
-    '⏵⏵ model-call  Files: Read[grep×1檔1處 cat] Write[echo>×1檔] Edit×2檔 │ Web: WebSearch, curl │ Run: docker, git(commit push) │ Skills: zsh-rule │ MCPs: notion')
+    '⏵⏵ model-call  Files: Read[grep×1檔1處 cat] Write[echo>×1檔] Edit×2檔 │ Web: WebSearch, curl │ Cmd: docker, git(commit push) │ Skills: zsh-rule │ MCPs: notion')
   // 沒上網就沒有 Web 區塊
   const only = turn()
   only.use.edit = ['/a']
@@ -44,7 +44,17 @@ test('累計列：檔案數而不是次數，沒用到的不顯示', () => {
   expect([0, 1, 2, 3].map(dots)).toEqual(['.', '..', '...', '.'])
   const script = turn()
   script.use.bash.calls = 1
-  expect(plainLine(headLine(script, DEFAULTS), 200)).toBe('⏵⏵ model-call  Run: script')
+  expect(plainLine(headLine(script, DEFAULTS), 200)).toBe('⏵⏵ model-call  Cmd: script')
+})
+
+test('內建工具：會留下影響的列在 ccActs，雜訊不列，沒見過的顯示原名', () => {
+  const t = turn({ isRunning: false })
+  t.use.others = ['AskUserQuestion', 'ToolSearch', 'TaskUpdate']
+  expect(plainLine(headLine(t, DEFAULTS), 200)).toBe('⏵⏵ model-call  直接回覆(未額外查詢)')
+  t.use.bash.acts = ['git commit']
+  t.use.others.push('Grep', 'CronCreate', 'EnterWorktree', 'NewTool', 'PowerShell')
+  expect(plainLine(headLine(t, DEFAULTS), 200)).toBe(
+    '⏵⏵ model-call  Files: Read[Grep] │ Cmd: PowerShell, git(commit) │ ccActs: 建立排程, 切換 worktree, NewTool')
 })
 
 test('區塊顏色依出現順序取色盤，標籤與數字用暗灰', () => {
@@ -60,10 +70,10 @@ test('區塊顏色依出現順序取色盤，標籤與數字用暗灰', () => {
   // 程式名亮、動作暗，相鄰的程式才分得開
   const r = turn()
   r.use.bash.acts = ['git commit', 'claude', 'git push']
-  expect(useLine(r.use, DEFAULTS).slice(1)).toEqual([['Run: ', DEFAULTS.dim], ['claude', P[0]], [', ', DEFAULTS.dim], ['git', P[0]], ['(commit push)', DEFAULTS.dim]])
+  expect(useLine(r.use, DEFAULTS).slice(1)).toEqual([['Cmd: ', DEFAULTS.dim], ['claude', P[0]], [', ', DEFAULTS.dim], ['git', P[0]], ['(commit push)', DEFAULTS.dim]])
   // 太多時先收掉只有名稱的，有動作的留著
   r.use.bash.acts = ['a', 'b', 'c', 'd', 'e', 'git push', 'gh pr-create']
-  expect(plainLine(useLine(r.use, DEFAULTS), 99)).toBe('  Run: a, b, c, git(push), gh(pr-create) +2')
+  expect(plainLine(useLine(r.use, DEFAULTS), 99)).toBe('  Cmd: a, b, c, git(push), gh(pr-create) +2')
   // 沒有檔案區塊時，後面的往前遞補
   t.use.edit = []
   expect(colorOf(headLine(t, DEFAULTS), 'zsh-rule')).toBe(P[0])
@@ -118,11 +128,11 @@ test('第一列太長時折成兩列，填滿第一列、在項目之間折；�
   r.use.edit = ['/a']
   r.use.bash.acts = ['claude', 'mrepo', 'git push', 'git commit', 'gh release-create']
   const run = (cols: number) => splitHead(headLine(r, DEFAULTS), cols).map(l => plainLine(l, 99))
-  const first = '⏵⏵ model-call  Files: Edit×1檔 │ Run: claude, mrepo,'
+  const first = '⏵⏵ model-call  Files: Edit×1檔 │ Cmd: claude, mrepo,'
   const second = ' '.repeat(15) + 'git(push commit), gh(release-create)'
   for (const cols of [dwidth(first), dwidth(first) + 15]) expect(run(cols)).toEqual([first, second])
   // 逗號放不下就提早一項折
-  expect(run(dwidth(first) - 1)[0]).toBe('⏵⏵ model-call  Files: Edit×1檔 │ Run: claude,')
+  expect(run(dwidth(first) - 1)[0]).toBe('⏵⏵ model-call  Files: Edit×1檔 │ Cmd: claude,')
 })
 
 test('保存的只有最近一輪且有大小上限；還原後沒有還在跑的東西', () => {
@@ -237,7 +247,7 @@ test('面板：檔案分增改刪讀查，失敗附原因，跑過的腳本看�
   t.use.bash.cmds = [{ name: 'rm', kind: 'delete', files: ['/w/old'], dirs: [] }, { name: 'rg', kind: 'read', files: [], dirs: ['/w'] }]
   const s = panelSections(t, DEFAULTS, '/w', '/h', 0)
   const rows = (k: string) => s.find(x => x.key === k)!.rows.map(l => plainLine(l, 100))
-  expect(s.map(x => `${x.title} ${x.count}`)).toEqual(['失敗 1', '耗時較久 1', '檔案 5', 'Web 1', 'Run 1'])
+  expect(s.map(x => `${x.title} ${x.count}`)).toEqual(['失敗 1', '耗時較久 1', '檔案 5', 'Web 1', 'Cmd 1'])
   expect(rows('files')).toEqual(['新增 new.ts  Edit Write', '修改 src/a.ts  Edit', '刪除 old  rm', '讀取 ~/x.md  Read', '查找 .  rg'])
   expect(rows('fail')).toEqual(['✘ Bash  跑測試  1m0s', '   Error: x'])
   expect(rows('run')).toEqual(['✘ 跑測試  1m0s', '   $ python3 t.py'])

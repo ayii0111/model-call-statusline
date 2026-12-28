@@ -1,6 +1,6 @@
 // 組出要顯示的各列。狀態列與 /calls 共用紀錄列的排版。
 //
-//   ⏵⏵ model-call  Files: Read[cat×4檔 grep×2處] Edit×3檔[sed -i×1檔] │ Web: curl │ Run: git  ← 本輪累計
+//   ⏵⏵ model-call  Files: Read[cat×4檔 grep×2處] Edit×3檔[sed -i×1檔] │ Web: curl │ Cmd: git  ← 本輪累計
 //   ● Bash  啟動資料庫容器  ·  48s                                                             ← 當前步驟
 //   ✘ Bash docker 連續失敗 3 次：port already in use                                           ← 需要注意的事
 
@@ -29,6 +29,15 @@ export const clockTime = (at: number) => {
 const TIMES = '×'
 // 查找檔案的內建工具，歸在檔案區塊
 const FINDERS = ['Grep', 'Glob']
+// 也是跑終端指令的內建工具，與 Bash 的程式同列在 Cmd
+const SHELLS = ['PowerShell']
+// ccActs 不列的內建工具：用戶當下已看到，或只是模型自己的準備與待辦，結束後不留下影響
+const QUIET = [...ASKS_USER, 'EnterPlanMode', 'ToolSearch', 'TaskCreate', 'TaskUpdate', 'TaskGet', 'TaskList', 'TodoWrite']
+// ccActs 的顯示名稱；沒列到的（Claude Code 日後新增的）顯示原名，才不會默默漏掉
+const ACT_NAMES = new Map([
+  ['CronCreate', '建立排程'], ['CronDelete', '刪除排程'], ['ScheduleWakeup', '排定喚醒'], ['RemoteTrigger', '雲端排程'],
+  ['EnterWorktree', '切換 worktree'], ['ExitWorktree', '離開 worktree'], ['SendMessage', '傳訊給 agent'], ['TaskStop', '停止背景任務'],
+])
 
 function few(items: string[], max: number): string[] {
   return items.length <= max ? items : [...items.slice(0, max), `+${items.length - max}`]
@@ -127,10 +136,11 @@ export function useLine(u: Use, C: Config): Line {
   if (files.length > 0) groups.push(files)
 
   // 上網依第一次使用的順序排列；沒有就整區不顯示
+  const acts = u.others.filter(x => ![...FINDERS, ...SHELLS, ...QUIET].includes(x)).map(x => ACT_NAMES.get(x) ?? x)
   const rest: [string, string[]][] = [
     ['Web: ', u.web],
-    ['Run: ', plainFirst([...groupActs(b.acts, u.web),...u.others.filter(x => !FINDERS.includes(x))], 5)],
-    ['Skills: ', u.skill], ['MCPs: ', groupActs(u.mcp, [])], ['Agents: ', u.agent],
+    ['Cmd: ', plainFirst([...groupActs(b.acts, u.web), ...u.others.filter(x => SHELLS.includes(x))], 5)],
+    ['Skills: ', u.skill], ['MCPs: ', groupActs(u.mcp, [])], ['Agents: ', u.agent], ['ccActs: ', few(acts, 5)],
   ]
   for (const [label, items] of rest) {
     if (items.length === 0) continue
@@ -147,7 +157,7 @@ export function useLine(u: Use, C: Config): Line {
     groups.push(g)
   }
   // 整輪只跑了腳本：至少說明有執行東西，不要看起來像什麼都沒做
-  if (groups.length === 0 && b.calls > 0) groups.push([['Run: ', C.dim], ['script', nextColor()]])
+  if (groups.length === 0 && b.calls > 0) groups.push([['Cmd: ', C.dim], ['script', nextColor()]])
   groups.forEach((g, i) => {
     line.push(i > 0 ? [' │ ', C.sep] : ['  ', C.dim])
     line.push(...g)

@@ -71,7 +71,7 @@ export function panelSections(t: Turn | null, C: Config, cwd: string, home: stri
 
   // 每個指令兩列：說明與指令本身。腳本跑了什麼也在這裡看
   const runs = tools.filter(h => h.name === 'Bash')
-  put('run', 'Run', runs.flatMap((h): Line[] => [
+  put('run', 'Cmd', runs.flatMap((h): Line[] => [
     [...mark(h), [h.param, C.main, 1], ...time(h)],
     ...(h.detail && h.detail !== h.param ? [[['   $ ', C.dim], [h.detail, C.dim, 1]] as Line] : []),
   ]), runs.length)

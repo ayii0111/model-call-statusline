@@ -83,7 +83,7 @@ Windows 若因執行原則擋下本地 `.ps1`，改用 `powershell -ExecutionPol
 ## 看懂狀態列
 
 ```
-⏵⏵ model-call  Files: Read×5檔[cat×4檔 grep×2處] Edit×3檔 │ Web: WebSearch │ Run: git(commit push) │ Skills: zsh-rule │ MCPs: notion(search)
+⏵⏵ model-call  Files: Read×5檔[cat×4檔 grep×2處] Edit×3檔 │ Web: WebSearch │ Cmd: git(commit push) │ Skills: zsh-rule │ MCPs: notion(search)
 ✻ 思考  opus-5-6 high  ·  6s
 ● Bash  啟動資料庫容器  ·  48s
 ✘ Bash docker 連續失敗 3 次：port already in use
@@ -92,8 +92,9 @@ Windows 若因執行原則擋下本地 `.ps1`，改用 `powershell -ExecutionPol
 1. **本輪累計**：沒用到的區塊不顯示。
    - `Files:` 括號外是內建工具動到幾個檔案，方括號內是同類的 Bash 指令，同一檔只算一次。「處」是搜尋或列出的目錄數。
    - `Web:` 上網查資料用的工具，子代理用的加註「(代理)」。
-   - `Run:` 執行的程式，會更動東西的動作收在括號裡。
+   - `Cmd:` 執行的終端指令，會更動東西的動作收在括號裡。
    - `Skills:` 只列自動觸發的，你自己輸入的 `/skill` 不列。
+   - `ccActs:` Claude Code 內建工具做的、會留下影響的動作，例如建立排程、切換 worktree。
    - 整輪沒用工具時顯示 `直接回覆(未額外查詢)`。
 2. **前一個動作與當前步驟**：思考中、執行中或等你核准，附秒數。[多久算太久](docs/耗時標準.md)依工具類型而定。
 3. **需要注意的事**：被 hook 擋下、連續失敗、超時、背景任務，有才出現。
